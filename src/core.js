@@ -6,12 +6,29 @@ export const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 export const MEDIA_TYPES = ['image/jpeg', 'image/png', 'video/mp4', 'video/quicktime'];
 const PKT_OFFSET = 5 * 3600; // Pakistan has no daylight saving time
 
-export function nextDefaultSlot(env, from = now()) {
-  const hour = Number(env.DEFAULT_POST_HOUR_PKT || 11);
-  const day = Math.floor((from + PKT_OFFSET) / 86400) * 86400;
-  let slot = day + hour * 3600 - PKT_OFFSET;
-  if (slot <= from) slot += 86400;
-  return slot;
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function schedule(env) {
+  const days = String(env.POST_DAYS || '2,4,5').split(',').map(Number); // 0 = Sunday
+  const [h, m] = String(env.POST_TIME_PKT || '08:10').split(':').map(Number);
+  if (!days.length || days.some((d) => !(d >= 0 && d <= 6)) || !(h >= 0 && h < 24) || !(m >= 0 && m < 60)) throw new Error('POST_DAYS or POST_TIME_PKT is not valid');
+  return { days, seconds: h * 3600 + m * 60 };
+}
+export const scheduleText = (env) => `${schedule(env).days.map((d) => DAY_NAMES[d]).join(', ')} at ${env.POST_TIME_PKT || '08:10'} Karachi time`;
+
+/** The next posting slot after `from`, skipping any slot in `taken`. */
+export function nextSlot(env, from = now(), taken = new Set()) {
+  const { days, seconds } = schedule(env);
+  let day = Math.floor((from + PKT_OFFSET) / 86400);
+  for (;; day++) {
+    const slot = day * 86400 + seconds - PKT_OFFSET;
+    if (days.includes((day + 4) % 7) && slot > from && !taken.has(slot)) return slot; // 1 Jan 1970 was a Thursday
+  }
+}
+/** One post per account per slot, so a batch of drafts spreads over the coming days. */
+export async function nextFreeSlot(env, accountId, exceptPost = '') {
+  const { results } = await env.DB.prepare(`SELECT scheduled_at FROM posts WHERE account_id = ? AND scheduled_at > ? AND id <> ? AND status <> 'failed'`)
+    .bind(accountId, now(), exceptPost).all();
+  return nextSlot(env, now(), new Set(results.map((r) => r.scheduled_at)));
 }
 export const showTime = (t) => new Date((t + PKT_OFFSET) * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' PKT';
 
@@ -43,9 +60,8 @@ async function mediaFor(env, personId, mediaId) {
   return m;
 }
 
-function parseTime(env, value) {
-  if (!value) return nextDefaultSlot(env);
-  if (!/(Z|[+-]\d\d:\d\d)$/.test(value)) throw new UserError('scheduled_at needs a time zone, for example 2026-12-28T11:00:00+05:00');
+function parseTime(value) {
+  if (!/(Z|[+-]\d\d:\d\d)$/.test(value)) throw new UserError('scheduled_at needs a time zone, for example 2026-12-29T08:10:00+05:00');
   const t = Math.floor(Date.parse(value) / 1000);
   if (!Number.isFinite(t)) throw new UserError('scheduled_at is not a valid date');
   return t;
@@ -58,7 +74,7 @@ export async function createDraft(env, { person: who, account_id, text = '', med
   const media = await mediaFor(env, p.id, media_id);
   checkPost(a.platform, text, media);
   const id = randomId(12);
-  const at = parseTime(env, scheduled_at);
+  const at = scheduled_at ? parseTime(scheduled_at) : await nextFreeSlot(env, a.id);
   await env.DB.prepare('INSERT INTO posts (id, person_id, account_id, text, media_id, scheduled_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
     .bind(id, p.id, a.id, text, media?.id ?? null, at, now(), now()).run();
   return { id, status: 'draft', platform: a.platform, account: a.name, scheduled_for: showTime(at), next_step: `${p.name} must approve it on the web page before it can post` };
@@ -71,7 +87,7 @@ export async function updateDraft(env, { post_id, text, media_id, scheduled_at }
   const newText = text ?? post.text;
   const media = await mediaFor(env, post.person_id, media_id === undefined ? post.media_id : media_id);
   checkPost(post.platform, newText, media);
-  const at = scheduled_at ? parseTime(env, scheduled_at) : post.scheduled_at;
+  const at = scheduled_at ? parseTime(scheduled_at) : post.scheduled_at;
   const r = await env.DB.prepare(`UPDATE posts SET text = ?, media_id = ?, scheduled_at = ?, status = 'draft', approved_at = NULL, container_id = NULL, error = NULL,
       version = version + 1, updated_at = ? WHERE id = ? AND version = ?`)
     .bind(newText, media?.id ?? null, at, now(), post.id, post.version).run();
@@ -96,8 +112,8 @@ export function directLink(raw) {
   return u.toString();
 }
 
-async function saveMedia(env, personId, url, label) {
-  // Ask the server for the file's type and size without downloading all of it.
+/** Asks the server for a file's type and size without downloading all of it. */
+async function probe(url) {
   const res = await fetch(url, { headers: { Range: 'bytes=0-0' } });
   if (!res.ok && res.status !== 206) throw new UserError(`Could not open the file (${res.status}). Is it shared as "anyone with the link"?`);
   const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -105,7 +121,18 @@ async function saveMedia(env, personId, url, label) {
   if (!MEDIA_TYPES.includes(type)) throw new UserError(`Unsupported file type "${type}". Use JPEG, PNG, MP4 or MOV.`);
   const total = Number((res.headers.get('content-range') || '').split('/')[1] || res.headers.get('content-length'));
   if (!total || total > MAX_MEDIA_BYTES) throw new UserError('Files must be between 1 byte and 64 MB');
-  res.body?.cancel();
+  await res.body?.cancel();
+  return { type, total };
+}
+
+/** Approval covers the exact file: stop if the link now gives a different or private one. */
+export async function checkMediaUnchanged(media) {
+  const { type, total } = await probe(media.url);
+  if (type !== media.content_type || total !== media.size) throw new UserError('The file behind the link changed after it was added. Add it again and approve again.');
+}
+
+async function saveMedia(env, personId, url, label) {
+  const { type, total } = await probe(url);
   const id = randomId(18);
   await env.DB.prepare('INSERT INTO media (id, person_id, content_type, size, url, label, created_at) VALUES (?,?,?,?,?,?,?)')
     .bind(id, personId, type, total, url, String(label || '').slice(0, 120), now()).run();

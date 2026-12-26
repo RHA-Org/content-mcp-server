@@ -1,4 +1,4 @@
-import { api, now } from '../util.js';
+import { api, mediaBytes, now } from '../util.js';
 
 const base = 'https://open.tiktokapis.com/v2';
 const json = (token, body) => ({ method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify(body) });
@@ -34,13 +34,14 @@ export const tiktok = {
   async start(env, { token, media }) {
     if (!media?.content_type.startsWith('video/')) throw new Error('TikTok needs a video');
     if (media.size > TIKTOK_MAX_BYTES) throw new Error('TikTok videos must be 64 MB or smaller');
+    const file = await mediaBytes(media);
     const { data } = await api(env, 'TikTok upload start', `${base}/post/publish/inbox/video/init/`, json(token, {
       source_info: { source: 'FILE_UPLOAD', video_size: media.size, chunk_size: media.size, total_chunk_count: 1 },
     }));
     const res = await fetch(data.data.upload_url, {
       method: 'PUT',
-      headers: { 'Content-Type': media.content_type, 'Content-Length': String(media.size), 'Content-Range': `bytes 0-${media.size - 1}/${media.size}` },
-      body: (await fetch(media.url)).body,
+      headers: { 'Content-Type': media.content_type, 'Content-Range': `bytes 0-${media.size - 1}/${media.size}` },
+      body: file,
     });
     if (!res.ok) throw new Error(`TikTok video upload failed (${res.status})`);
     return { status: 'processing', containerId: data.data.publish_id };

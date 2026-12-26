@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 execSync('npx wrangler deploy --dry-run --outdir .wrangler/test-build', { stdio: 'ignore' });
 const BASE = 'https://localhost';
 const calls = [];
+let fileSize = 2048;
 const json = (o, init) => Response.json(o, init);
 async function fake(req) {
   const u = new URL(req.url); const k = `${req.method} ${u.host}${u.pathname}`; calls.push(k);
@@ -34,14 +35,14 @@ async function fake(req) {
   if (k.endsWith('/v2/user/info/')) return json({ data: { user: { display_name: 'Tik' } }, error: { code: 'ok' } });
   if (k.endsWith('/inbox/video/init/')) return json({ data: { publish_id: 'pub1', upload_url: 'https://upload.example/tt' }, error: { code: 'ok' } });
   if (k.endsWith('/status/fetch/')) return json({ data: { status: 'SEND_TO_USER_INBOX' }, error: { code: 'ok' } });
-  if (u.host === 'files.example') return new Response(Buffer.alloc(2048, 1), { headers: { 'content-type': u.pathname.endsWith('mp4') ? 'video/mp4' : 'image/jpeg', 'content-length': '2048' } });
+  if (u.host === 'files.example') return new Response(Buffer.alloc(fileSize, 1), { headers: { 'content-type': u.pathname.endsWith('mp4') ? 'video/mp4' : 'image/jpeg', 'content-length': String(fileSize) } });
   return json({ message: `unexpected ${k}` }, { status: 500 });
 }
 
 const start = (DRY_RUN) => new Miniflare(convertV4MiniflareOptions({
   modules: true, scriptPath: '.wrangler/test-build/index.js', compatibilityDate: '2026-12-01', compatibilityFlags: ['global_fetch_strictly_public'],
   d1Databases: ['DB'], kvNamespaces: ['OAUTH_KV'], outboundService: fake,
-  bindings: { PUBLIC_URL: BASE, BRAND: 'Test', DRY_RUN, DEFAULT_POST_HOUR_PKT: '11', LINKEDIN_VERSION: '202611', GRAPH_VERSION: 'v27.0',
+  bindings: { PUBLIC_URL: BASE, BRAND: 'Test', DRY_RUN, POST_DAYS: '2,4,5', POST_TIME_PKT: '08:10', LINKEDIN_VERSION: '202611', GRAPH_VERSION: 'v27.0',
     LINKEDIN_CLIENT_ID: 'x', LINKEDIN_CLIENT_SECRET: 'x', META_APP_ID: 'x', META_APP_SECRET: 'x', THREADS_APP_ID: 'x', THREADS_APP_SECRET: 'x',
     TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'x', ADMIN_PASSWORD: 'a-long-test-password', TOKEN_KEY: 'k'.repeat(32), SESSION_KEY: 's'.repeat(32) },
 }));
@@ -126,7 +127,17 @@ async function run(dry) {
     const r = await call('/me/approve', { method: 'POST', form: { id: post, version: p === 'linkedin' ? '2' : '1' } });
     assert.equal(r.status, 303);
   }
-  assert.equal((await call('/me')).status, 200);
+  assert.match(await (await call('/me')).text(), /Open the attached video/);
+
+  // late approvals moved to a future Tue/Thu/Fri 08:10 slot, and nothing goes out before it
+  const rows = (await db.prepare('SELECT scheduled_at FROM posts').all()).results;
+  for (const { scheduled_at } of rows) {
+    const d = new Date((scheduled_at + 5 * 3600) * 1000);
+    assert.ok(scheduled_at > Date.now() / 1000 && [2, 4, 5].includes(d.getUTCDay()) && d.toISOString().slice(11, 16) === '08:10', d.toISOString());
+  }
+  calls.length = 0; await cron();
+  assert.deepEqual(new Set(Object.values(await statuses())), new Set(['approved']), 'approved posts wait for their slot');
+  await db.prepare('UPDATE posts SET scheduled_at = 1').run();
 
   await cron(); await cron(); await cron();
   const end = await statuses();
@@ -137,7 +148,18 @@ async function run(dry) {
     assert.deepEqual(end, { linkedin: 'published', facebook: 'published', instagram: 'published', threads: 'published', tiktok: 'sent_to_inbox' }, JSON.stringify(await tool('list_posts')));
     const posted = calls.filter((c) => /rest\/posts|photos|media_publish|threads_publish|video\/init/.test(c));
     assert.equal(posted.length, 5, 'each post went out exactly once');
+    // a file swapped after approval is never posted
+    const swapped = await tool('create_draft', { person: 'Haider', account_id: id('linkedin'), text: 'swap', media_id: img.media_id });
+    await call('/me/approve', { method: 'POST', form: { id: swapped.id, version: '1' } });
+    await db.prepare('UPDATE posts SET scheduled_at = 1 WHERE id = ?').bind(swapped.id).run();
+    fileSize = 4096; calls.length = 0; await cron(); fileSize = 2048;
+    assert.ok(!calls.some((c) => c.includes('linkedin')), 'swapped file stops the post');
+    assert.equal((await tool('list_posts', { status: 'failed' })).length, 1);
   }
+  // two drafts for one account take two different slots
+  const a1 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'one' });
+  const a2 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'two' });
+  assert.notEqual(a1.scheduled_for, a2.scheduled_for);
   await mf.dispose();
   console.log(`PASS (test mode ${dry === 'true' ? 'on' : 'off'})`);
 }

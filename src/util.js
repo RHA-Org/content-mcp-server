@@ -78,6 +78,15 @@ export function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
+/** Downloads an approved file (64 MB at most) and refuses anything but that exact size. */
+export async function mediaBytes(media) {
+  const res = await fetch(media.url);
+  if (!res.ok || (res.headers.get('content-type') || '').startsWith('text/html')) throw new Error(`The file could not be downloaded (${res.status}). Is it still shared as "anyone with the link"?`);
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength !== media.size) throw new Error('The file changed after it was added. Add it again and approve again.');
+  return buf;
+}
+
 /** Calls an API and throws a short, token-free error when it fails. */
 export async function api(env, label, url, init) {
   const res = await fetch(url, init);

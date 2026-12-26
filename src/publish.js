@@ -1,5 +1,6 @@
 // The scheduler. It only ever touches posts that a person approved on the web page.
 import { platforms } from './platforms/index.js';
+import { checkMediaUnchanged } from './core.js';
 import { now, open, seal } from './util.js';
 
 const PER_RUN = 5;               // stays inside the Workers subrequest limit
@@ -14,7 +15,10 @@ export async function runScheduler(env) {
   const { results } = await env.DB.prepare(`SELECT id, status FROM posts
       WHERE (status = 'approved' AND scheduled_at <= ?1) OR status = 'processing'
       ORDER BY scheduled_at LIMIT ?2`).bind(now(), PER_RUN).all();
-  for (const row of results) await publishOne(env, row);
+  for (const row of results) {
+    // A LinkedIn video is sent in many parts, so it gets the rest of this run's request budget.
+    if (await publishOne(env, row) === 'linkedin_video') break;
+  }
   await refreshExpiring(env);
 }
 
@@ -30,6 +34,7 @@ async function publishOne(env, { id, status }) {
     const account = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(post.account_id).first();
     if (!account?.connected) throw new Error('The account was disconnected');
     const media = post.media_id ? await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(post.media_id).first() : null;
+    if (media && status === 'approved') await checkMediaUnchanged(media);
     const platform = platforms[account.platform];
     const token = await freshToken(env, account);
     const args = { token, account, post, media, mediaUrl: media ? media.url : null };
@@ -37,6 +42,7 @@ async function publishOne(env, { id, status }) {
       throw new Error('The platform did not finish processing within two hours');
     const out = status === 'processing' ? await platform.resume(env, args) : await platform.start(env, args);
     await finish(out.status, out);
+    if (status === 'approved' && account.platform === 'linkedin' && media?.content_type.startsWith('video/')) return 'linkedin_video';
   } catch (e) {
     console.error(JSON.stringify({ event: 'publish_failed', post: id, message: e.message }));
     await finish('failed', { error: String(e.message).slice(0, 500) }); // no automatic retry: it could double-post

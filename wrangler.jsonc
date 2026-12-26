@@ -13,7 +13,9 @@
     "PUBLIC_URL": "https://haider-digital-marketing-solutions.haydraly1.workers.dev",
     "BRAND": "HAIDER Digital Marketing Solutions",
     "DRY_RUN": "true",
-    "DEFAULT_POST_HOUR_PKT": "11",
+    // Tuesday, Thursday, Friday (0 = Sunday), Karachi time
+    "POST_DAYS": "2,4,5",
+    "POST_TIME_PKT": "08:10",
     "LINKEDIN_VERSION": "202611",
     "GRAPH_VERSION": "v27.0",
     "PRIVACY_URL": "https://haydraly-org.github.io/content-mcp-server/PRIVACY.html",

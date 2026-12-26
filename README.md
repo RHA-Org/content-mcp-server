@@ -4,7 +4,7 @@ One Cloudflare Worker: Claude drafts posts through it, each person approves thei
 
 ## Set up (once)
 1. `npm install`
-2. `npx wrangler d1 create haider-dms`, `npx wrangler kv namespace create OAUTH_KV`, `npx wrangler r2 bucket create haider-dms-media`
+2. `npx wrangler d1 create haider-dms`, `npx wrangler kv namespace create OAUTH_KV`
 3. Paste the D1 and KV ids into `wrangler.jsonc`.
 4. `npm run db:remote` then `npm run deploy`.
 5. Add the secrets in Cloudflare: Workers & Pages > this worker > Settings > Variables and Secrets > type **Secret**. Never put them in a file or a chat.
@@ -23,6 +23,12 @@ One Cloudflare Worker: Claude drafts posts through it, each person approves thei
 Add `<PUBLIC_URL>/callback/linkedin`, `/callback/facebook`, `/callback/threads` and `/callback/tiktok` to the matching apps.
 If Facebook Login for Business gives you a configuration ID, put it in `META_CONFIG_ID`.
 
+## When posts go out
+Tuesday, Thursday and Friday at 08:10 Karachi time, one post per account per slot. Change `POST_DAYS` and `POST_TIME_PKT` in `wrangler.jsonc`. A draft can also carry its own time.
+
+## Images and videos
+Files stay in each person's Google Drive folder, shared as "anyone with the link". JPEG, PNG, MP4 or MOV, 64 MB at most. The worker stores only the link, and refuses to post if the file changed after it was added.
+
 ## Use
 - `<PUBLIC_URL>/admin`: add a person and send them their private link.
 - Claude: add a custom connector with `<PUBLIC_URL>/mcp` and allow it with the admin password.
@@ -32,7 +38,7 @@ If Facebook Login for Business gives you a configuration ID, put it in `META_CON
 - Only the person's own web page can approve. The Claude connector has no approve or publish tool.
 - Editing an approved post sends it back to draft.
 - A failed or interrupted publish is never retried automatically, to avoid double posts.
-- Platform tokens are encrypted in the database. Media links are long random addresses that anyone holding them can open.
+- Platform tokens are encrypted in the database. Anyone holding a Google Drive media link can open that file.
 
 ## Test
 `npm test` runs the whole flow locally against stand-in platform APIs. It does not prove the real platforms accept the calls.

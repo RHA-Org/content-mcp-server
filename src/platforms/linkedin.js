@@ -1,10 +1,4 @@
-import { api, now } from '../util.js';
-
-/** Reads one byte range of a Drive file, for a chunked upload. */
-async function bytesOf(url, first, last) {
-  const res = await fetch(url, { headers: { Range: `bytes=${first}-${last}` } });
-  return res.arrayBuffer();
-}
+import { api, mediaBytes, now } from '../util.js';
 
 const headers = (env, token) => ({
   Authorization: `Bearer ${token}`,
@@ -34,6 +28,7 @@ export const linkedin = {
   async start(env, { token, account, post, media }) {
     const owner = `urn:li:person:${account.external_id}`;
     if (!media) return this.create(env, token, owner, post.text, null);
+    const file = await mediaBytes(media);
     const kind = media.content_type.startsWith('video/') ? 'videos' : 'images';
     const init = kind === 'videos' ? { owner, fileSizeBytes: media.size, uploadCaptions: false, uploadThumbnail: false } : { owner };
     const { data } = await api(env, 'LinkedIn upload start', `https://api.linkedin.com/rest/${kind}?action=initializeUpload`, {
@@ -41,13 +36,13 @@ export const linkedin = {
     });
     const v = data.value;
     if (kind === 'images') {
-      const res = await fetch(v.uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: (await fetch(media.url)).body });
+      const res = await fetch(v.uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: file });
       if (!res.ok) throw new Error(`LinkedIn image upload failed (${res.status})`);
       return this.create(env, token, owner, post.text, v.image);
     }
     const etags = [];
     for (const part of v.uploadInstructions) {
-      const res = await fetch(part.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: await bytesOf(media.url, part.firstByte, part.lastByte) });
+      const res = await fetch(part.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(file, part.firstByte, part.lastByte - part.firstByte + 1) });
       if (!res.ok) throw new Error(`LinkedIn video upload failed (${res.status})`);
       etags.push(res.headers.get('etag'));
     }

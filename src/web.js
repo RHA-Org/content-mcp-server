@@ -1,6 +1,6 @@
 // Web pages: admin (add people), each person's own page (connect, upload, approve) and the Claude sign-in.
 import { platforms, signIns } from './platforms/index.js';
-import { mediaFromUrl, deleteDraft, showTime, checkPost, UserError } from './core.js';
+import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, UserError } from './core.js';
 import { esc, redirect, cookie, setCookie, sign, verify, sha256, safeEqual, randomId, now, seal } from './util.js';
 
 function page(env, title, body, status = 200, extra = {}) {
@@ -54,12 +54,12 @@ const linkNotice = (env, name, token) => `<p class="warn">Private link for <b>${
 async function personPage(env, p, notice = '') {
   const [{ results: accounts }, { results: posts }, { results: media }] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM accounts WHERE person_id = ? AND connected = 1 ORDER BY platform, name').bind(p.id),
-    env.DB.prepare(`SELECT p.*, a.platform, a.name AS account, m.content_type FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN media m ON m.id = p.media_id
+    env.DB.prepare(`SELECT p.*, a.platform, a.name AS account, m.content_type, m.url AS media_url FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN media m ON m.id = p.media_id
         WHERE p.person_id = ? ORDER BY (p.status = 'draft') DESC, p.scheduled_at DESC LIMIT 50`).bind(p.id),
     env.DB.prepare('SELECT * FROM media WHERE person_id = ? ORDER BY created_at DESC LIMIT 12').bind(p.id),
   ]);
   const button = (action, post, label, cls = '') => `<form method="post" action="/me/${action}"><input type="hidden" name="id" value="${esc(post.id)}"><input type="hidden" name="version" value="${post.version}"><button class="${cls}">${label}</button></form>`;
-  const preview = (post) => !post.media_id ? '' : `<small>Attached: ${esc(post.content_type)}</small>`;
+  const preview = (post) => !post.media_id ? '' : `<p><a href="${esc(post.media_url)}" target="_blank" rel="noopener noreferrer">Open the attached ${post.content_type.startsWith('video/') ? 'video' : 'image'}</a></p>`;
   const actions = (post) => [
     post.status === 'draft' ? button('approve', post, 'Approve', 'primary') : '',
     post.status === 'approved' ? button('unapprove', post, 'Take back approval') : '',
@@ -69,7 +69,7 @@ async function personPage(env, p, notice = '') {
 <h2>Connect your accounts</h2><p>${signIns.map((k) => platforms[k].configured(env) ? `<a class="btn" href="/connect/${k}">${esc(platforms[k].label)}</a>` : `<small>${esc(platforms[k].label)}: not set up yet. </small>`).join(' ')}</p>
 ${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split(' + ')[0])}: <b>${esc(a.name)}</b> ${a.expires_at ? `<small>sign-in until ${showTime(a.expires_at)}</small>` : ''}
 <form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form></div>`).join('')}
-<h2>Posts</h2>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
+<h2>Posts</h2><p><small>Usual posting time: ${esc(scheduleText(env))}. A post approved after its time moves to the next free slot.</small></p>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
 ${post.error ? `<p class="warn">${esc(post.error)}</p>` : ''}<div>${actions(post)}</div></div>`).join('') || '<p>No posts yet.</p>'}
 <h2>Add an image or video</h2><p><small>Put the file in your Google Drive, choose "Anyone with the link", and paste the link here. Images: JPEG or PNG. Videos: MP4 or MOV, up to 64 MB.</small></p><form method="post" action="/me/upload"><input name="url" type="url" placeholder="https://drive.google.com/..." required style="width:100%;max-width:520px"> <input name="label" placeholder="Short description" maxlength="120"> <button>Add</button></form>
 ${media.map((m) => `<div class="card"><small>${esc(m.label || m.content_type)} · ${esc(m.id)}</small> <a href="${esc(m.url)}" rel="noopener">open</a></div>`).join('')}`);
@@ -84,9 +84,11 @@ async function personAction(env, request, p, action) {
     const post = await env.DB.prepare(`SELECT p.*, a.platform FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ? AND p.person_id = ?`).bind(id, p.id).first();
     if (!post) throw new UserError('Post not found');
     checkPost(post.platform, post.text, post.media_id ? await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(post.media_id).first() : null);
+    // Approved too late for its time: use the next free slot instead of posting at a random moment.
+    const at = post.scheduled_at > now() ? post.scheduled_at : await nextFreeSlot(env, post.account_id, post.id);
     // The version must match what was on screen, so an edit made meanwhile is never approved unseen.
-    const r = await env.DB.prepare(`UPDATE posts SET status = 'approved', approved_at = ?1, updated_at = ?1 WHERE id = ?2 AND person_id = ?3 AND status = 'draft' AND version = ?4`)
-      .bind(now(), id, p.id, Number(form.get('version'))).run();
+    const r = await env.DB.prepare(`UPDATE posts SET status = 'approved', approved_at = ?1, updated_at = ?1, scheduled_at = ?5 WHERE id = ?2 AND person_id = ?3 AND status = 'draft' AND version = ?4`)
+      .bind(now(), id, p.id, Number(form.get('version')), at).run();
     if (!r.meta.changes) throw new UserError('This post changed since you opened the page. Read it again, then approve.');
   } else if (action === 'unapprove') {
     await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND person_id = ? AND status = 'approved'`).bind(now(), id, p.id).run();

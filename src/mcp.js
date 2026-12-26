@@ -1,19 +1,19 @@
 // The Claude connector (MCP over streamable HTTP). There is deliberately NO approve tool.
-import { createDraft, updateDraft, deleteDraft, mediaFromUrl, getPerson, showTime, UserError } from './core.js';
+import { createDraft, updateDraft, deleteDraft, mediaFromUrl, getPerson, scheduleText, showTime, UserError } from './core.js';
 
 const s = (description) => ({ type: 'string', description });
 const tool = (name, description, properties, required, readOnly = false) =>
   ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, annotations: { readOnlyHint: readOnly } });
 
 const TOOLS = [
-  tool('server_status', 'Whether test mode is on, and counts of posts by status.', {}, [], true),
+  tool('server_status', 'Whether test mode is on, the usual posting days and time, and counts of posts by status.', {}, [], true),
   tool('list_people', 'People set up on this server.', {}, [], true),
   tool('list_accounts', 'Connected social accounts of one person, with the account_id to draft for.', { person: s('Name or id') }, ['person'], true),
   tool('list_media', 'Images and videos saved for one person.', { person: s('Name or id') }, ['person'], true),
   tool('add_media_from_url', 'Save an image or video from an https link (a Google Drive link must be shared with anyone with the link).',
     { person: s('Name or id'), url: s('https link to the file'), label: s('Short description') }, ['person', 'url']),
   tool('create_draft', 'Create a draft post. It is NOT published until that person approves it on the web page.',
-    { person: s('Name or id'), account_id: s('From list_accounts'), text: s('Post text or caption'), media_id: s('From list_media'), scheduled_at: s('ISO time with zone; default is the next 11:00 PKT') }, ['person', 'account_id', 'text']),
+    { person: s('Name or id'), account_id: s('From list_accounts'), text: s('Post text or caption'), media_id: s('From list_media'), scheduled_at: s('ISO time with zone. Leave out to use the next free posting slot of this account (see server_status)') }, ['person', 'account_id', 'text']),
   tool('update_draft', 'Change a post. An approved post goes back to draft and needs approval again.',
     { post_id: s('Post id'), text: s('New text'), media_id: s('New media id'), scheduled_at: s('New ISO time with zone') }, ['post_id']),
   tool('delete_draft', 'Delete a post that has not been published.', { post_id: s('Post id') }, ['post_id']),
@@ -23,7 +23,7 @@ const TOOLS = [
 const run = {
   async server_status(env) {
     const { results } = await env.DB.prepare('SELECT status, COUNT(*) n FROM posts GROUP BY status').all();
-    return { test_mode: env.DRY_RUN !== 'false', posts: Object.fromEntries(results.map((r) => [r.status, r.n])) };
+    return { test_mode: env.DRY_RUN !== 'false', posting_schedule: scheduleText(env), posts: Object.fromEntries(results.map((r) => [r.status, r.n])) };
   },
   async list_people(env) {
     return (await env.DB.prepare('SELECT id, name FROM people ORDER BY name').all()).results;
