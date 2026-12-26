@@ -5,11 +5,9 @@
   "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
   "triggers": { "crons": ["*/10 * * * *"] },
-  // Create these once, then paste the ids here:
-  //   wrangler d1 create haider-dms
-  //   wrangler kv namespace create OAUTH_KV
-  "d1_databases": [{ "binding": "DB", "database_name": "haider-dms", "database_id": "REPLACE_WITH_D1_ID" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_ID" }],
+  // Created in the Cloudflare account (free plan, no card needed)
+  "d1_databases": [{ "binding": "DB", "database_name": "haider-dms", "database_id": "f59a0fa7-18a9-481b-bb9b-714d34058b2d" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "2a82d027fe164d27bdc67d924932e66c" }],
   // Public settings only. Secrets are NEVER written in this file (see README).
   "vars": {
     "PUBLIC_URL": "https://haider-digital-marketing-solutions.haydraly1.workers.dev",
