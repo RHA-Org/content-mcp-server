@@ -1,5 +1,11 @@
 import { api, now } from '../util.js';
 
+/** Reads one byte range of a Drive file, for a chunked upload. */
+async function bytesOf(url, first, last) {
+  const res = await fetch(url, { headers: { Range: `bytes=${first}-${last}` } });
+  return res.arrayBuffer();
+}
+
 const headers = (env, token) => ({
   Authorization: `Bearer ${token}`,
   'LinkedIn-Version': env.LINKEDIN_VERSION,
@@ -35,15 +41,13 @@ export const linkedin = {
     });
     const v = data.value;
     if (kind === 'images') {
-      const obj = await env.MEDIA.get(media.id);
-      const res = await fetch(v.uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: obj.body });
+      const res = await fetch(v.uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: (await fetch(media.url)).body });
       if (!res.ok) throw new Error(`LinkedIn image upload failed (${res.status})`);
       return this.create(env, token, owner, post.text, v.image);
     }
     const etags = [];
     for (const part of v.uploadInstructions) {
-      const obj = await env.MEDIA.get(media.id, { range: { offset: part.firstByte, length: part.lastByte - part.firstByte + 1 } });
-      const res = await fetch(part.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: await obj.arrayBuffer() });
+      const res = await fetch(part.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: await bytesOf(media.url, part.firstByte, part.lastByte) });
       if (!res.ok) throw new Error(`LinkedIn video upload failed (${res.status})`);
       etags.push(res.headers.get('etag'));
     }

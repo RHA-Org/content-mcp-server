@@ -86,28 +86,33 @@ export async function deleteDraft(env, postId, personId = null) {
   return { deleted: postId };
 }
 
-export async function saveMedia(env, personId, body, contentType, size, label = '') {
-  const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+/** Google Drive share links become direct download links; anything else must be https. */
+export function directLink(raw) {
+  let u;
+  try { u = new URL(raw); } catch { throw new UserError('That is not a valid link'); }
+  if (u.protocol !== 'https:') throw new UserError('Only https links are accepted');
+  const id = u.hostname === 'drive.google.com' && (u.pathname.match(/\/file\/d\/([\w-]+)/)?.[1] || u.searchParams.get('id'));
+  if (id) return `https://drive.google.com/uc?export=download&id=${id}`;
+  return u.toString();
+}
+
+async function saveMedia(env, personId, url, label) {
+  // Ask the server for the file's type and size without downloading all of it.
+  const res = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+  if (!res.ok && res.status !== 206) throw new UserError(`Could not open the file (${res.status}). Is it shared as "anyone with the link"?`);
+  const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (type.startsWith('text/html')) throw new UserError('That link opens a web page, not a file. In Google Drive choose "Anyone with the link" and copy the file link.');
   if (!MEDIA_TYPES.includes(type)) throw new UserError(`Unsupported file type "${type}". Use JPEG, PNG, MP4 or MOV.`);
-  if (!size || size > MAX_MEDIA_BYTES) throw new UserError('Files must be between 1 byte and 64 MB');
+  const total = Number((res.headers.get('content-range') || '').split('/')[1] || res.headers.get('content-length'));
+  if (!total || total > MAX_MEDIA_BYTES) throw new UserError('Files must be between 1 byte and 64 MB');
+  res.body?.cancel();
   const id = randomId(18);
-  await env.MEDIA.put(id, body, { httpMetadata: { contentType: type } });
-  await env.DB.prepare('INSERT INTO media (id, person_id, content_type, size, label, created_at) VALUES (?,?,?,?,?,?)')
-    .bind(id, personId, type, size, String(label).slice(0, 120), now()).run();
-  return { media_id: id, content_type: type, size };
+  await env.DB.prepare('INSERT INTO media (id, person_id, content_type, size, url, label, created_at) VALUES (?,?,?,?,?,?,?)')
+    .bind(id, personId, type, total, url, String(label || '').slice(0, 120), now()).run();
+  return { media_id: id, content_type: type, size: total };
 }
 
 export async function mediaFromUrl(env, { person: who, url, label }) {
   const p = await person(env, who);
-  let u;
-  try { u = new URL(url); } catch { throw new UserError('url is not a valid link'); }
-  // Google Drive "share" links show a web page; turn them into the file itself.
-  const drive = u.hostname === 'drive.google.com' && (u.pathname.match(/\/file\/d\/([\w-]+)/)?.[1] || u.searchParams.get('id'));
-  if (drive) u = new URL(`https://drive.google.com/uc?export=download&id=${drive}`);
-  if (u.protocol !== 'https:') throw new UserError('Only https links are accepted');
-  const res = await fetch(u.toString());
-  if (!res.ok) throw new UserError(`Could not download the file (${res.status}). Is it shared with "anyone with the link"?`);
-  const size = Number(res.headers.get('content-length'));
-  if (!size) throw new UserError('The server did not say how big the file is. Upload it on the web page instead.');
-  return saveMedia(env, p.id, res.body, res.headers.get('content-type'), size, label);
+  return saveMedia(env, p.id, directLink(url), label);
 }

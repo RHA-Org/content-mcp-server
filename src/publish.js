@@ -32,7 +32,7 @@ async function publishOne(env, { id, status }) {
     const media = post.media_id ? await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(post.media_id).first() : null;
     const platform = platforms[account.platform];
     const token = await freshToken(env, account);
-    const args = { token, account, post, media, mediaUrl: media ? `${env.PUBLIC_URL}/media/${media.id}` : null };
+    const args = { token, account, post, media, mediaUrl: media ? media.url : null };
     if (status === 'processing' && now() - post.approved_at > PROCESSING_LIMIT && now() - post.scheduled_at > PROCESSING_LIMIT)
       throw new Error('The platform did not finish processing within two hours');
     const out = status === 'processing' ? await platform.resume(env, args) : await platform.start(env, args);

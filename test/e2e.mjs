@@ -40,7 +40,7 @@ async function fake(req) {
 
 const start = (DRY_RUN) => new Miniflare(convertV4MiniflareOptions({
   modules: true, scriptPath: '.wrangler/test-build/index.js', compatibilityDate: '2026-12-01', compatibilityFlags: ['global_fetch_strictly_public'],
-  d1Databases: ['DB'], kvNamespaces: ['OAUTH_KV'], r2Buckets: ['MEDIA'], outboundService: fake,
+  d1Databases: ['DB'], kvNamespaces: ['OAUTH_KV'], outboundService: fake,
   bindings: { PUBLIC_URL: BASE, BRAND: 'Test', DRY_RUN, DEFAULT_POST_HOUR_PKT: '11', LINKEDIN_VERSION: '202611', GRAPH_VERSION: 'v27.0',
     LINKEDIN_CLIENT_ID: 'x', LINKEDIN_CLIENT_SECRET: 'x', META_APP_ID: 'x', META_APP_SECRET: 'x', THREADS_APP_ID: 'x', THREADS_APP_SECRET: 'x',
     TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'x', ADMIN_PASSWORD: 'a-long-test-password', TOKEN_KEY: 'k'.repeat(32), SESSION_KEY: 's'.repeat(32) },

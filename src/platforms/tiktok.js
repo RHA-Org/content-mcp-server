@@ -37,11 +37,10 @@ export const tiktok = {
     const { data } = await api(env, 'TikTok upload start', `${base}/post/publish/inbox/video/init/`, json(token, {
       source_info: { source: 'FILE_UPLOAD', video_size: media.size, chunk_size: media.size, total_chunk_count: 1 },
     }));
-    const obj = await env.MEDIA.get(media.id);
     const res = await fetch(data.data.upload_url, {
       method: 'PUT',
       headers: { 'Content-Type': media.content_type, 'Content-Length': String(media.size), 'Content-Range': `bytes 0-${media.size - 1}/${media.size}` },
-      body: obj.body,
+      body: (await fetch(media.url)).body,
     });
     if (!res.ok) throw new Error(`TikTok video upload failed (${res.status})`);
     return { status: 'processing', containerId: data.data.publish_id };

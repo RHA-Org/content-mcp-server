@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS media (
   person_id TEXT NOT NULL REFERENCES people(id),
   content_type TEXT NOT NULL,
   size INTEGER NOT NULL,
+  url TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );

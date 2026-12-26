@@ -1,6 +1,6 @@
 // Web pages: admin (add people), each person's own page (connect, upload, approve) and the Claude sign-in.
 import { platforms, signIns } from './platforms/index.js';
-import { saveMedia, deleteDraft, showTime, checkPost, UserError } from './core.js';
+import { mediaFromUrl, deleteDraft, showTime, checkPost, UserError } from './core.js';
 import { esc, redirect, cookie, setCookie, sign, verify, sha256, safeEqual, randomId, now, seal } from './util.js';
 
 function page(env, title, body, status = 200, extra = {}) {
@@ -59,7 +59,7 @@ async function personPage(env, p, notice = '') {
     env.DB.prepare('SELECT * FROM media WHERE person_id = ? ORDER BY created_at DESC LIMIT 12').bind(p.id),
   ]);
   const button = (action, post, label, cls = '') => `<form method="post" action="/me/${action}"><input type="hidden" name="id" value="${esc(post.id)}"><input type="hidden" name="version" value="${post.version}"><button class="${cls}">${label}</button></form>`;
-  const preview = (post) => !post.media_id ? '' : post.content_type.startsWith('video/') ? `<video controls src="/media/${esc(post.media_id)}"></video>` : `<img src="/media/${esc(post.media_id)}" alt="">`;
+  const preview = (post) => !post.media_id ? '' : `<small>Attached: ${esc(post.content_type)}</small>`;
   const actions = (post) => [
     post.status === 'draft' ? button('approve', post, 'Approve', 'primary') : '',
     post.status === 'approved' ? button('unapprove', post, 'Take back approval') : '',
@@ -71,17 +71,15 @@ ${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split
 <form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form></div>`).join('')}
 <h2>Posts</h2>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
 ${post.error ? `<p class="warn">${esc(post.error)}</p>` : ''}<div>${actions(post)}</div></div>`).join('') || '<p>No posts yet.</p>'}
-<h2>Upload an image or video</h2><form method="post" action="/me/upload" enctype="multipart/form-data"><input type="file" name="file" accept="image/jpeg,image/png,video/mp4,video/quicktime" required> <input name="label" placeholder="Short description" maxlength="120"> <button>Upload</button></form>
-${media.map((m) => `<div class="card"><small>${esc(m.label || m.content_type)} · ${esc(m.id)}</small></div>`).join('')}`);
+<h2>Add an image or video</h2><p><small>Put the file in your Google Drive, choose "Anyone with the link", and paste the link here. Images: JPEG or PNG. Videos: MP4 or MOV, up to 64 MB.</small></p><form method="post" action="/me/upload"><input name="url" type="url" placeholder="https://drive.google.com/..." required style="width:100%;max-width:520px"> <input name="label" placeholder="Short description" maxlength="120"> <button>Add</button></form>
+${media.map((m) => `<div class="card"><small>${esc(m.label || m.content_type)} · ${esc(m.id)}</small> <a href="${esc(m.url)}" rel="noopener">open</a></div>`).join('')}`);
 }
 
 async function personAction(env, request, p, action) {
   const form = await request.formData();
   const id = String(form.get('id') || '');
   if (action === 'upload') {
-    const f = form.get('file');
-    if (!f || typeof f === 'string') throw new UserError('Choose a file first');
-    await saveMedia(env, p.id, f.stream(), f.type, f.size, form.get('label') || f.name);
+    await mediaFromUrl(env, { person: p.id, url: String(form.get('url') || ''), label: form.get('label') });
   } else if (action === 'approve') {
     const post = await env.DB.prepare(`SELECT p.*, a.platform FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ? AND p.person_id = ?`).bind(id, p.id).first();
     if (!post) throw new UserError('Post not found');
@@ -161,12 +159,6 @@ async function route(env, request) {
   if (path === '/authorize') return authorize(env, request);
   if (env.TIKTOK_VERIFY_CODE && path === `/tiktok${env.TIKTOK_VERIFY_CODE}.txt`)
     return new Response(`tiktok-developers-site-verification=${env.TIKTOK_VERIFY_CODE}`, { headers: { 'Content-Type': 'text/plain' } });
-
-  if (path.startsWith('/media/')) {
-    const obj = await env.MEDIA.get(path.slice(7)); // unguessable id; platforms must be able to fetch it
-    if (!obj) return new Response('Not found', { status: 404 });
-    return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata.contentType, 'Content-Length': String(obj.size), 'X-Content-Type-Options': 'nosniff' } });
-  }
 
   if (path.startsWith('/join/')) {
     const p = await env.DB.prepare('SELECT id, link_version FROM people WHERE link_hash = ?').bind(await sha256(path.slice(6))).first();
