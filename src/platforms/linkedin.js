@@ -7,6 +7,14 @@ const headers = (env, token) => ({
   'Content-Type': 'application/json',
 });
 
+/** Finds the post id inside a LinkedIn post link. Returns null when the link does not carry one. */
+export function linkedinUrn(link) {
+  let s = String(link);
+  try { s = decodeURIComponent(s); } catch { /* keep the raw link */ }
+  const m = s.match(/urn:li:(activity|share|ugcPost):(\d+)/) || s.match(/-(activity|share|ugcPost)-(\d{15,})/);
+  return m ? `urn:li:${m[1]}:${m[2]}` : null;
+}
+
 export const linkedin = {
   label: 'LinkedIn',
   configured: (env) => Boolean(env.LINKEDIN_CLIENT_ID && env.LINKEDIN_CLIENT_SECRET),
@@ -23,6 +31,18 @@ export const linkedin = {
     });
     const { data: me } = await api(env, 'LinkedIn profile', 'https://api.linkedin.com/v2/userinfo', { headers: { Authorization: `Bearer ${t.access_token}` } });
     return [{ platform: 'linkedin', externalId: me.sub, name: me.name, token: t.access_token, expiresAt: now() + t.expires_in }];
+  },
+
+  async profile(env, { token }) {
+    const { data } = await api(env, 'LinkedIn profile', 'https://api.linkedin.com/v2/userinfo', { headers: { Authorization: `Bearer ${token}` } });
+    return { full_name: data.name, picture: data.picture, language: data.locale, note: 'LinkedIn gives this app only name and photo. Headline, skills and experience come from about_this_person.' };
+  },
+
+  async comment(env, { token, account, targetId, text }) {
+    const { res } = await api(env, 'LinkedIn comment', `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(targetId)}/comments`, {
+      method: 'POST', headers: headers(env, token), body: JSON.stringify({ actor: `urn:li:person:${account.external_id}`, object: targetId, message: { text } }),
+    });
+    return res.headers.get('x-restli-id');
   },
 
   async start(env, { token, account, post, media }) {

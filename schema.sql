@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   expires_at INTEGER,
   connected INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
+  connected_by TEXT REFERENCES people(id),
   UNIQUE (person_id, platform, external_id)
 );
 CREATE TABLE IF NOT EXISTS media (
@@ -47,4 +48,32 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 CREATE INDEX IF NOT EXISTS posts_due ON posts(status, scheduled_at);
 CREATE INDEX IF NOT EXISTS posts_person ON posts(person_id, created_at);
+CREATE TABLE IF NOT EXISTS profile_notes (
+  person_id TEXT PRIMARY KEY REFERENCES people(id),
+  notes TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS engagements (
+  id TEXT PRIMARY KEY,
+  person_id TEXT NOT NULL REFERENCES people(id),
+  account_id TEXT REFERENCES accounts(id),
+  platform TEXT NOT NULL CHECK (platform IN ('linkedin','facebook','instagram','threads','tiktok')),
+  post_url TEXT NOT NULL,
+  target_id TEXT,
+  post_summary TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'suggested' CHECK (status IN
+    ('suggested','approved','sending','sent','done','skipped','dry_run','failed','needs_check')),
+  version INTEGER NOT NULL DEFAULT 1,
+  scheduled_at INTEGER,
+  approved_at INTEGER,
+  claimed_at INTEGER,
+  external_id TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS engagements_person ON engagements(person_id, created_at);
+CREATE INDEX IF NOT EXISTS engagements_due ON engagements(status, scheduled_at);
 CREATE TABLE IF NOT EXISTS login_failures (ip TEXT NOT NULL, at INTEGER NOT NULL);

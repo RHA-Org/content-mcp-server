@@ -29,6 +29,11 @@ export const tiktok = {
     return [{ platform: 'tiktok', externalId: t.openId, name: data.data?.user?.display_name || 'TikTok account', token: t.token, refresh: t.refresh, expiresAt: t.expiresAt }];
   },
 
+  async profile(env, { token }) {
+    const { data } = await api(env, 'TikTok profile', `${base}/user/info/?fields=open_id,display_name,avatar_url`, { headers: { Authorization: `Bearer ${token}` } });
+    return { display_name: data.data?.user?.display_name, picture: data.data?.user?.avatar_url, note: 'Bio and statistics need extra TikTok permissions.' };
+  },
+
   refresh: (env, { refresh }) => tokenCall(env, { grant_type: 'refresh_token', refresh_token: refresh }),
 
   async start(env, { token, media }) {

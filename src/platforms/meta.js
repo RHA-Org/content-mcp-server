@@ -1,6 +1,7 @@
 import { api, now } from '../util.js';
 
 const graph = (env, path) => `https://graph.facebook.com/${env.GRAPH_VERSION}/${path}`;
+const bearer = (token) => ({ headers: { Authorization: `Bearer ${token}` } });
 const form = (o) => ({ method: 'POST', body: new URLSearchParams(o) });
 
 /** One Facebook sign-in connects the person's Pages and the Instagram accounts linked to them. */
@@ -12,7 +13,7 @@ export const facebook = {
     const q = new URLSearchParams({ client_id: env.META_APP_ID, redirect_uri: redirectUri, state, response_type: 'code' });
     // Facebook Login for Business uses a saved configuration; plain scopes are the fallback.
     if (env.META_CONFIG_ID) q.set('config_id', env.META_CONFIG_ID);
-    else q.set('scope', 'pages_show_list,pages_read_engagement,pages_manage_posts,business_management,instagram_basic,instagram_content_publish');
+    else q.set('scope', 'pages_show_list,pages_read_engagement,pages_manage_posts,pages_read_user_content,pages_manage_engagement,business_management,instagram_basic,instagram_content_publish,instagram_manage_comments,instagram_manage_insights');
     return `https://www.facebook.com/${env.GRAPH_VERSION}/dialog/oauth?${q}`;
   },
 
@@ -35,6 +36,28 @@ export const facebook = {
     return out;
   },
 
+  async profile(env, { token, account }) {
+    const { data } = await api(env, 'Facebook Page', graph(env, `${account.external_id}?fields=name,username,about,description,category,website,link,followers_count`), bearer(token));
+    return data;
+  },
+
+  async recent(env, { token, account, limit }) {
+    const fields = 'id,message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)';
+    const { data } = await api(env, 'Facebook posts', graph(env, `${account.external_id}/posts?limit=${limit}&fields=${fields}`), bearer(token));
+    return (data.data || []).map((p) => ({ post_id: p.id, text: (p.message || '').slice(0, 300), posted: p.created_time, link: p.permalink_url,
+      reactions: p.reactions?.summary?.total_count ?? null, comments: p.comments?.summary?.total_count ?? null, shares: p.shares?.count ?? 0 }));
+  },
+
+  async comments(env, { token, postId }) {
+    const { data } = await api(env, 'Facebook comments', graph(env, `${postId}/comments?limit=50&fields=id,message,created_time,from`), bearer(token));
+    return (data.data || []).map((c) => ({ comment_id: c.id, from: c.from?.name ?? null, text: c.message, at: c.created_time }));
+  },
+
+  async reply(env, { token, targetId, text }) {
+    const { data } = await api(env, 'Facebook reply', graph(env, `${targetId}/comments`), form({ message: text, access_token: token }));
+    return data.id;
+  },
+
   async start(env, { token, account, post, media, mediaUrl }) {
     const id = account.external_id;
     let path = `${id}/feed`;
@@ -48,6 +71,34 @@ export const facebook = {
 
 export const instagram = {
   label: 'Instagram',
+
+  async profile(env, { token, account }) {
+    const { data } = await api(env, 'Instagram profile', graph(env, `${account.external_id}?fields=username,name,biography,website,followers_count,follows_count,media_count`), bearer(token));
+    return data;
+  },
+
+  async recent(env, { token, account, limit }) {
+    const { data } = await api(env, 'Instagram posts', graph(env, `${account.external_id}/media?limit=${limit}&fields=id,caption,media_type,permalink,timestamp,like_count,comments_count`), bearer(token));
+    return Promise.all((data.data || []).map(async (m) => {
+      const row = { post_id: m.id, text: (m.caption || '').slice(0, 300), type: m.media_type, posted: m.timestamp, link: m.permalink, likes: m.like_count ?? null, comments: m.comments_count ?? null };
+      try {
+        const { data: i } = await api(env, 'Instagram insights', graph(env, `${m.id}/insights?metric=reach,views,saved,shares`), bearer(token));
+        for (const x of i.data || []) row[x.name] = x.values?.[0]?.value ?? null;
+      } catch { row.insights = 'not available for this post'; }
+      return row;
+    }));
+  },
+
+  async comments(env, { token, postId }) {
+    const { data } = await api(env, 'Instagram comments', graph(env, `${postId}/comments?limit=50&fields=id,text,username,timestamp`), bearer(token));
+    return (data.data || []).map((c) => ({ comment_id: c.id, from: c.username ?? null, text: c.text, at: c.timestamp }));
+  },
+
+  async reply(env, { token, targetId, text }) {
+    const { data } = await api(env, 'Instagram reply', graph(env, `${targetId}/replies`), form({ message: text, access_token: token }));
+    return data.id;
+  },
+
   async start(env, { token, account, post, media, mediaUrl }) {
     if (!media) throw new Error('Instagram needs an image or a video');
     const kind = media.content_type.startsWith('video/') ? { media_type: 'REELS', video_url: mediaUrl } : { image_url: mediaUrl };

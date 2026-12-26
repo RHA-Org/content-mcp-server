@@ -19,6 +19,14 @@ async function fake(req) {
   if (u.host === 'upload.example') return new Response(null, { status: 201 });
   if (k.endsWith('/oauth/access_token') && u.host === 'graph.facebook.com') return json({ access_token: 'fb-token' });
   if (k.endsWith('/me/accounts')) return json({ data: [{ id: 'p1', name: 'My Page', access_token: 'page-token', instagram_business_account: { id: 'ig1', username: 'my_ig' } }] });
+  if (k.startsWith('POST api.linkedin.com/rest/socialActions/')) return json({}, { status: 201, headers: { 'x-restli-id': '99' } });
+  if (k.endsWith('/p1/posts')) return json({ data: [{ id: 'p1_1', message: 'Hi', reactions: { summary: { total_count: 4 } }, comments: { summary: { total_count: 1 } }, shares: { count: 2 } }] });
+  if (k === 'GET graph.facebook.com/v27.0/p1') return json({ id: 'p1', name: 'My Page', about: 'About text' });
+  if (k === 'GET graph.facebook.com/v27.0/ig1') return json({ id: 'ig1', username: 'my_ig', biography: 'Bio text' });
+  if (k === 'GET graph.facebook.com/v27.0/ig1/media') return json({ data: [{ id: 'm1', caption: 'Cap', like_count: 5 }] });
+  if (k.endsWith('/m1/insights')) return json({ data: [{ name: 'reach', values: [{ value: 77 }] }] });
+  if (k.endsWith('/p1_1/comments')) return json({ data: [{ id: 'p1_1_5', message: 'Nice', from: { name: 'Someone' } }] });
+  if (k === 'POST graph.facebook.com/v27.0/p1_1_5/comments') return json({ id: 'reply1' });
   if (k.endsWith('/ig1/media')) return json({ id: 'igc' });
   if (k.endsWith('/igc')) return json({ status_code: 'FINISHED' });
   if (k.endsWith('/ig1/media_publish')) return json({ id: 'igpost' });
@@ -129,15 +137,21 @@ async function run(dry) {
   }
   assert.match(await (await call('/me')).text(), /Open the attached video/);
 
+  // LinkedIn left on the person's own click, never by timer
+  const liNow = (await statuses()).linkedin;
+  assert.equal(liNow, dry === 'true' ? 'dry_run' : 'published');
+  const early = calls.filter((c) => /rest\/posts/.test(c)).length;
+
   // late approvals moved to a future Tue/Thu/Fri 08:10 slot, and nothing goes out before it
-  const rows = (await db.prepare('SELECT scheduled_at FROM posts').all()).results;
+  const rows = (await db.prepare("SELECT scheduled_at FROM posts WHERE status = 'approved'").all()).results;
+  assert.equal(rows.length, 4);
   for (const { scheduled_at } of rows) {
     const d = new Date((scheduled_at + 5 * 3600) * 1000);
     assert.ok(scheduled_at > Date.now() / 1000 && [2, 4, 5].includes(d.getUTCDay()) && d.toISOString().slice(11, 16) === '08:10', d.toISOString());
   }
   calls.length = 0; await cron();
-  assert.deepEqual(new Set(Object.values(await statuses())), new Set(['approved']), 'approved posts wait for their slot');
-  await db.prepare('UPDATE posts SET scheduled_at = 1').run();
+  assert.deepEqual(new Set(Object.entries(await statuses()).filter(([p]) => p !== 'linkedin').map(([, s]) => s)), new Set(['approved']), 'approved posts wait for their slot');
+  await db.prepare("UPDATE posts SET scheduled_at = 1 WHERE status = 'approved'").run();
 
   await cron(); await cron(); await cron();
   const end = await statuses();
@@ -147,15 +161,79 @@ async function run(dry) {
   } else {
     assert.deepEqual(end, { linkedin: 'published', facebook: 'published', instagram: 'published', threads: 'published', tiktok: 'sent_to_inbox' }, JSON.stringify(await tool('list_posts')));
     const posted = calls.filter((c) => /rest\/posts|photos|media_publish|threads_publish|video\/init/.test(c));
-    assert.equal(posted.length, 5, 'each post went out exactly once');
+    assert.equal(posted.length + early, 5, 'each post went out exactly once');
     // a file swapped after approval is never posted
     const swapped = await tool('create_draft', { person: 'Haider', account_id: id('linkedin'), text: 'swap', media_id: img.media_id });
-    await call('/me/approve', { method: 'POST', form: { id: swapped.id, version: '1' } });
-    await db.prepare('UPDATE posts SET scheduled_at = 1 WHERE id = ?').bind(swapped.id).run();
-    fileSize = 4096; calls.length = 0; await cron(); fileSize = 2048;
+    fileSize = 4096; calls.length = 0;
+    await call('/me/approve', { method: 'POST', form: { id: swapped.id, version: '1' } }); fileSize = 2048;
     assert.ok(!calls.some((c) => c.includes('linkedin')), 'swapped file stops the post');
     assert.equal((await tool('list_posts', { status: 'failed' })).length, 1);
   }
+  // the timer never sends LinkedIn, even if an approved row is due
+  await db.prepare("INSERT INTO posts (id, person_id, account_id, text, status, scheduled_at, created_at, updated_at) SELECT 'timer', person_id, id, 'x', 'approved', 1, 1, 1 FROM accounts WHERE platform = 'linkedin'").run();
+  calls.length = 0; await cron();
+  assert.equal((await db.prepare("SELECT status FROM posts WHERE id = 'timer'").first()).status, 'approved');
+  await db.prepare("DELETE FROM posts WHERE id = 'timer'").run();
+
+  // who the person is, statistics, comments
+  await tool('save_profile_notes', { person: 'Haider', notes: 'Digital marketer in Okara' });
+  const prof = await tool('get_profile', { person: 'Haider' });
+  assert.equal(prof.about_this_person.text, 'Digital marketer in Okara');
+  assert.equal(prof.accounts.find((a) => a.platform === 'instagram').biography, 'Bio text');
+  assert.equal((await tool('get_statistics', { account_id: id('facebook') })).posts[0].reactions, 4);
+  assert.equal((await tool('get_statistics', { account_id: id('instagram') })).posts[0].reach, 77);
+  assert.match((await tool('get_statistics', { account_id: id('linkedin') })).error, /does not give/);
+  const [c] = (await tool('list_comments', { account_id: id('facebook'), post_id: 'p1_1' })).comments;
+  assert.equal(c.comment_id, 'p1_1_5');
+
+  // suggested comments: nothing is sent until the person clicks
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ platform: 'linkedin', post_url: 'https://evil.example/x', text: 'a' }] })).error, /must be an https link/);
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ platform: 'linkedin', post_url: 'https://notlinkedin.com/x', text: 'a' }] })).error, /must be an https link/);
+  calls.length = 0;
+  const soon = new Date(Date.now() + 3600e3).toISOString();
+  const made = await tool('suggest_engagement', { person: 'Haider', items: [
+    { platform: 'linkedin', post_url: 'https://www.linkedin.com/posts/someone_topic-activity-7401234567890123456-AbCd', post_summary: '<b>Someone</b>', text: 'Good point' },
+    { platform: 'instagram', post_url: 'https://www.instagram.com/p/abc/', text: 'Lovely' },
+    { platform: 'facebook', post_url: 'https://www.facebook.com/p1/posts/1', text: 'Thank you', account_id: id('facebook'), reply_to_comment_id: 'p1_1_5', scheduled_at: soon },
+  ] });
+  assert.equal(made.saved, 3, JSON.stringify(made));
+  await cron();
+  assert.equal(calls.length, 0, 'suggestions are never sent by themselves');
+  const html = await (await call('/me')).text();
+  assert.ok(html.includes('Comments to leave') && !html.includes('<b>Someone</b>'), 'text from outside is escaped');
+  const eng = Object.fromEntries((await tool('list_engagement', { person: 'Haider' })).map((e) => [e.platform, e]));
+  const press = (e, what, text = e.text) => call('/me/engage', { method: 'POST', form: { id: e.id, version: '1', do: what, text } });
+  const eStatus = async (e) => (await db.prepare('SELECT status, text FROM engagements WHERE id = ?').bind(e.id).first());
+  assert.equal((await press(eng.instagram, 'send')).status, 400, 'a stranger\'s Instagram post cannot be commented on from here');
+  assert.equal((await press(eng.instagram, 'done')).status, 303);
+  assert.equal((await press(eng.linkedin, 'send', 'My own words')).status, 303);
+  assert.equal((await press(eng.linkedin, 'send', 'twice')).status, 400, 'a second click does not send twice');
+  assert.deepEqual(await eStatus(eng.linkedin), { status: dry === 'true' ? 'dry_run' : 'sent', text: 'My own words' });
+  assert.equal(calls.filter((x) => x.includes('socialActions')).length, dry === 'true' ? 0 : 1);
+  assert.equal((await press(eng.facebook, 'send')).status, 303);
+  await cron();
+  assert.equal((await eStatus(eng.facebook)).status, 'approved', 'a scheduled reply waits');
+  await db.prepare('UPDATE engagements SET scheduled_at = 1 WHERE id = ?').bind(eng.facebook.id).run();
+  await cron(); await cron();
+  assert.equal((await eStatus(eng.facebook)).status, dry === 'true' ? 'dry_run' : 'sent');
+  assert.equal(calls.filter((x) => x === 'POST graph.facebook.com/v27.0/p1_1_5/comments').length, dry === 'true' ? 0 : 1);
+
+  // a Page from the business portfolio is given to another person and stays theirs after a new sign-in
+  await call('/admin/people', { method: 'POST', form: { name: 'Amna' } });
+  const amna = await db.prepare("SELECT id FROM people WHERE name = 'Amna'").first();
+  const owner = async () => (await db.prepare("SELECT person_id, connected FROM accounts WHERE platform = 'facebook'").all()).results;
+  await db.prepare("DELETE FROM posts WHERE status IN ('draft','approved')").run();
+  const given = await call('/admin/assign', { method: 'POST', form: { id: id('facebook'), person: amna.id } });
+  assert.equal(given.status, 200, await given.clone().text());
+  const li = await db.prepare("SELECT id FROM accounts WHERE platform = 'linkedin'").first();
+  assert.equal((await call('/admin/assign', { method: 'POST', form: { id: li.id, person: amna.id } })).status, 400, 'a personal LinkedIn cannot be moved');
+  const again = async () => { const go = await call('/connect/facebook'); return call(`/callback/facebook?code=c&state=${new URL(go.headers.get('location')).searchParams.get('state')}`); };
+  assert.equal((await again()).status, 303);
+  assert.deepEqual(await owner(), [{ person_id: amna.id, connected: 1 }]);
+  await db.prepare("UPDATE accounts SET connected = 0 WHERE platform = 'facebook'").run();
+  await again();
+  assert.deepEqual(await owner(), [{ person_id: amna.id, connected: 0 }], 'a disconnected Page stays disconnected');
+
   // two drafts for one account take two different slots
   const a1 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'one' });
   const a2 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'two' });

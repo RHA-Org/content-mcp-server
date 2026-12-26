@@ -1,6 +1,8 @@
 // Web pages: admin (add people), each person's own page (connect, upload, approve) and the Claude sign-in.
 import { platforms, signIns } from './platforms/index.js';
-import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, UserError } from './core.js';
+import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, linkedinManual, UserError } from './core.js';
+import { publishOne } from './publish.js';
+import { engagementAction } from './engage.js';
 import { esc, redirect, cookie, setCookie, sign, verify, sha256, safeEqual, randomId, now, seal } from './util.js';
 
 function page(env, title, body, status = 200, extra = {}) {
@@ -11,7 +13,7 @@ function page(env, title, body, status = 200, extra = {}) {
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | ${esc(env.BRAND)}</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#1c1c1c}h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:28px}
 .card{border:1px solid #ddd;border-radius:8px;padding:12px;margin:10px 0}button,.btn{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid #333;background:#fff;color:#111;text-decoration:none;cursor:pointer;display:inline-block;margin:3px 0}
-.primary{background:#111;color:#fff}input{font:inherit;padding:8px;max-width:100%}pre{white-space:pre-wrap;font:inherit;margin:8px 0}img,video{max-width:100%;max-height:320px}small{color:#666}.warn{background:#fff6d6;padding:8px 12px;border-radius:6px}form{display:inline}</style>
+.primary{background:#111;color:#fff}input,select{font:inherit;padding:8px;max-width:100%}textarea{font:inherit;padding:8px;width:100%;box-sizing:border-box;min-height:84px}pre{white-space:pre-wrap;font:inherit;margin:8px 0}img,video{max-width:100%;max-height:320px}small{color:#666}.warn{background:#fff6d6;padding:8px 12px;border-radius:6px}form{display:inline}</style>
 <h1>${esc(env.BRAND)}</h1>${body}
 <p><small><a href="${esc(env.PRIVACY_URL)}">Privacy</a> · <a href="${esc(env.TERMS_URL)}">Terms</a></small></p></html>`, { status, headers });
 }
@@ -43,34 +45,46 @@ const passwordForm = (action, hidden = '', label = 'Sign in') =>
 // ---------- admin ----------
 async function adminPage(env, notice = '') {
   const { results } = await env.DB.prepare(`SELECT p.id, p.name, (SELECT COUNT(*) FROM accounts a WHERE a.person_id = p.id AND a.connected = 1) n FROM people p ORDER BY name`).all();
+  const { results: shared } = await env.DB.prepare(`SELECT a.id, a.platform, a.name, a.person_id FROM accounts a WHERE a.connected = 1 AND a.platform IN ('facebook','instagram') ORDER BY a.name, a.platform`).all();
   return page(env, 'Admin', `${notice}${env.DRY_RUN !== 'false' ? '<p class="warn">Test mode is on. Nothing is sent to any platform.</p>' : ''}
 <h2>People</h2>${results.map((p) => `<div class="card"><b>${esc(p.name)}</b> <small>${p.n} connected</small>
 <form method="post" action="/admin/new-link"><input type="hidden" name="id" value="${esc(p.id)}"><button>New private link</button></form></div>`).join('') || '<p>No one yet.</p>'}
+${shared.length ? `<h2>Who does each Page belong to?</h2><p><small>One person can connect several Pages from a business portfolio. Give each Page and Instagram account to the person who approves its posts.</small></p>${shared.map((a) => `<div class="card"><form method="post" action="/admin/assign"><b>${esc(a.name)}</b> <small>${esc(a.platform)}</small> <input type="hidden" name="id" value="${esc(a.id)}"><select name="person">${results.map((p) => `<option value="${esc(p.id)}"${p.id === a.person_id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select> <button>Save</button></form></div>`).join('')}` : ''}
 <h2>Add a person</h2><form method="post" action="/admin/people"><input name="name" maxlength="60" required placeholder="Name"> <button class="primary">Add</button></form>`);
 }
 const linkNotice = (env, name, token) => `<p class="warn">Private link for <b>${esc(name)}</b>. It is shown only now. Send it to that person only:<br><code>${esc(env.PUBLIC_URL)}/join/${esc(token)}</code></p>`;
 
 // ---------- person ----------
 async function personPage(env, p, notice = '') {
-  const [{ results: accounts }, { results: posts }, { results: media }] = await env.DB.batch([
+  const [{ results: accounts }, { results: posts }, { results: media }, { results: engage }] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM accounts WHERE person_id = ? AND connected = 1 ORDER BY platform, name').bind(p.id),
     env.DB.prepare(`SELECT p.*, a.platform, a.name AS account, m.content_type, m.url AS media_url FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN media m ON m.id = p.media_id
         WHERE p.person_id = ? ORDER BY (p.status = 'draft') DESC, p.scheduled_at DESC LIMIT 50`).bind(p.id),
     env.DB.prepare('SELECT * FROM media WHERE person_id = ? ORDER BY created_at DESC LIMIT 12').bind(p.id),
+    env.DB.prepare(`SELECT * FROM engagements WHERE person_id = ? AND status IN ('suggested','approved','failed','needs_check','dry_run') ORDER BY created_at DESC LIMIT 20`).bind(p.id),
   ]);
   const button = (action, post, label, cls = '') => `<form method="post" action="/me/${action}"><input type="hidden" name="id" value="${esc(post.id)}"><input type="hidden" name="version" value="${post.version}"><button class="${cls}">${label}</button></form>`;
   const preview = (post) => !post.media_id ? '' : `<p><a href="${esc(post.media_url)}" target="_blank" rel="noopener noreferrer">Open the attached ${post.content_type.startsWith('video/') ? 'video' : 'image'}</a></p>`;
   const actions = (post) => [
-    post.status === 'draft' ? button('approve', post, 'Approve', 'primary') : '',
+    post.status === 'draft' ? button('approve', post, post.platform === 'linkedin' && linkedinManual(env) ? 'Post now' : 'Approve', 'primary') : '',
     post.status === 'approved' ? button('unapprove', post, 'Take back approval') : '',
     ['draft', 'approved', 'failed', 'dry_run', 'needs_check'].includes(post.status) ? button('delete', post, 'Delete') : '',
   ].join(' ');
+  const engageCard = (e) => {
+    const canSend = e.account_id && e.target_id && ['suggested', 'failed', 'dry_run'].includes(e.status);
+    const later = e.scheduled_at > now() && e.platform !== 'linkedin';
+    return `<div class="card"><b>${esc(e.platform)}</b> · ${esc(e.status)} ${e.scheduled_at ? `<small>for ${showTime(e.scheduled_at)}</small>` : ''}<br>${esc(e.post_summary)}${e.why ? `<br><small>${esc(e.why)}</small>` : ''}
+<p><a class="btn" href="${esc(e.post_url)}" target="_blank" rel="noopener noreferrer">Open the post</a></p>${e.error ? `<p class="warn">${esc(e.error)}</p>` : ''}
+<form method="post" action="/me/engage"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="version" value="${e.version}"><textarea name="text" aria-label="Comment">${esc(e.text)}</textarea>
+${canSend ? `<button class="primary" name="do" value="send">${later ? 'Approve for that time' : 'Send comment'}</button>` : ''} <button name="do" value="done">I posted it</button> <button name="do" value="skip">Skip</button></form></div>`;
+  };
   return page(env, p.name, `${notice}<p>Signed in as <b>${esc(p.name)}</b>.</p>${env.DRY_RUN !== 'false' ? '<p class="warn">Test mode is on. Approved posts are marked "dry_run" and not sent.</p>' : ''}
 <h2>Connect your accounts</h2><p>${signIns.map((k) => platforms[k].configured(env) ? `<a class="btn" href="/connect/${k}">${esc(platforms[k].label)}</a>` : `<small>${esc(platforms[k].label)}: not set up yet. </small>`).join(' ')}</p>
 ${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split(' + ')[0])}: <b>${esc(a.name)}</b> ${a.expires_at ? `<small>sign-in until ${showTime(a.expires_at)}</small>` : ''}
 <form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form></div>`).join('')}
-<h2>Posts</h2><p><small>Usual posting time: ${esc(scheduleText(env))}. A post approved after its time moves to the next free slot.</small></p>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
+<h2>Posts</h2><p><small>Usual posting time: ${esc(scheduleText(env))}. A post approved after its time moves to the next free slot.${linkedinManual(env) ? ' LinkedIn posts go out only when you press "Post now".' : ''}</small></p>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
 ${post.error ? `<p class="warn">${esc(post.error)}</p>` : ''}<div>${actions(post)}</div></div>`).join('') || '<p>No posts yet.</p>'}
+${engage.length ? `<h2>Comments to leave</h2><p><small>Change the words if you like. Where there is no Send button, open the post, paste the comment, then press "I posted it".</small></p>${engage.map(engageCard).join('')}` : ''}
 <h2>Add an image or video</h2><p><small>Put the file in your Google Drive, choose "Anyone with the link", and paste the link here. Images: JPEG or PNG. Videos: MP4 or MOV, up to 64 MB.</small></p><form method="post" action="/me/upload"><input name="url" type="url" placeholder="https://drive.google.com/..." required style="width:100%;max-width:520px"> <input name="label" placeholder="Short description" maxlength="120"> <button>Add</button></form>
 ${media.map((m) => `<div class="card"><small>${esc(m.label || m.content_type)} · ${esc(m.id)}</small> <a href="${esc(m.url)}" rel="noopener">open</a></div>`).join('')}`);
 }
@@ -78,18 +92,24 @@ ${media.map((m) => `<div class="card"><small>${esc(m.label || m.content_type)} �
 async function personAction(env, request, p, action) {
   const form = await request.formData();
   const id = String(form.get('id') || '');
-  if (action === 'upload') {
+  if (action === 'engage') {
+    const what = String(form.get('do'));
+    if (!['send', 'done', 'skip'].includes(what)) throw new UserError('Unknown action');
+    await engagementAction(env, p.id, what, { id, version: form.get('version'), text: form.get('text') });
+  } else if (action === 'upload') {
     await mediaFromUrl(env, { person: p.id, url: String(form.get('url') || ''), label: form.get('label') });
   } else if (action === 'approve') {
     const post = await env.DB.prepare(`SELECT p.*, a.platform FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ? AND p.person_id = ?`).bind(id, p.id).first();
     if (!post) throw new UserError('Post not found');
     checkPost(post.platform, post.text, post.media_id ? await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(post.media_id).first() : null);
     // Approved too late for its time: use the next free slot instead of posting at a random moment.
-    const at = post.scheduled_at > now() ? post.scheduled_at : await nextFreeSlot(env, post.account_id, post.id);
+    const byHand = post.platform === 'linkedin' && linkedinManual(env);
+    const at = byHand ? now() : post.scheduled_at > now() ? post.scheduled_at : await nextFreeSlot(env, post.account_id, post.id);
     // The version must match what was on screen, so an edit made meanwhile is never approved unseen.
     const r = await env.DB.prepare(`UPDATE posts SET status = 'approved', approved_at = ?1, updated_at = ?1, scheduled_at = ?5 WHERE id = ?2 AND person_id = ?3 AND status = 'draft' AND version = ?4`)
       .bind(now(), id, p.id, Number(form.get('version')), at).run();
     if (!r.meta.changes) throw new UserError('This post changed since you opened the page. Read it again, then approve.');
+    if (byHand) await publishOne(env, { id, status: 'approved' });
   } else if (action === 'unapprove') {
     await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND person_id = ? AND status = 'approved'`).bind(now(), id, p.id).run();
   } else if (action === 'delete') {
@@ -120,8 +140,16 @@ async function connectFinish(env, request, key) {
   if (url.searchParams.get('error')) return personPage(env, p, '<p class="warn">Sign-in was cancelled.</p>');
   const found = await platforms[key].connect(env, url.searchParams.get('code'), `${env.PUBLIC_URL}/callback/${key}`);
   for (const a of found) {
-    await env.DB.prepare(`INSERT INTO accounts (id, person_id, platform, external_id, name, token_enc, refresh_enc, expires_at, connected, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?)
-        ON CONFLICT (person_id, platform, external_id) DO UPDATE SET name = excluded.name, token_enc = excluded.token_enc, refresh_enc = excluded.refresh_enc, expires_at = excluded.expires_at, connected = 1, updated_at = excluded.updated_at`)
+    // A Page this person connected earlier may since have been given to someone else: refresh it there,
+    // unless that person disconnected it themselves.
+    const given = await env.DB.prepare('SELECT id, connected FROM accounts WHERE platform = ? AND external_id = ? AND connected_by = ? AND person_id <> connected_by').bind(a.platform, String(a.externalId), p.id).first();
+    if (given) {
+      if (given.connected) await env.DB.prepare('UPDATE accounts SET name = ?, token_enc = ?, refresh_enc = ?, expires_at = ?, updated_at = ? WHERE id = ?')
+        .bind(a.name, await seal(env, a.token), await seal(env, a.refresh), a.expiresAt ?? null, now(), given.id).run();
+      continue;
+    }
+    await env.DB.prepare(`INSERT INTO accounts (id, person_id, platform, external_id, name, token_enc, refresh_enc, expires_at, connected, updated_at, connected_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?2)
+        ON CONFLICT (person_id, platform, external_id) DO UPDATE SET name = excluded.name, token_enc = excluded.token_enc, refresh_enc = excluded.refresh_enc, expires_at = excluded.expires_at, connected = 1, updated_at = excluded.updated_at, connected_by = excluded.connected_by`)
       .bind(randomId(12), p.id, a.platform, String(a.externalId), a.name, await seal(env, a.token), await seal(env, a.refresh), a.expiresAt ?? null, now()).run();
   }
   return redirect('/me', [setCookie('oauth_nonce', '', 0)]);
@@ -134,7 +162,7 @@ async function authorize(env, request) {
     const auth = await oauth.parseAuthRequest(request);
     const d = await oauth.describeConsent(auth);
     const consent = await oauth.beginConsent(auth);
-    const res = page(env, 'Connect', `<h2>Connect ${esc(d.clientName)}?</h2><p>Access will be sent to <b>${esc(d.redirectHost)}</b>. It can read posts and create drafts. It cannot approve them.</p>
+    const res = page(env, 'Connect', `<h2>Connect ${esc(d.clientName)}?</h2><p>Access will be sent to <b>${esc(d.redirectHost)}</b>. It can read posts, statistics and comments, and prepare drafts. It cannot approve or send anything.</p>
 ${d.redirectIsLoopback ? '<p class="warn">This sends access to an app on your computer. Continue only if you just started this yourself.</p>' : ''}
 ${passwordForm('/authorize', `<input type="hidden" name="handle" value="${esc(consent.handle)}">`, 'Allow')}`);
     for (const [k, v] of consent.headers) if (k.toLowerCase() === 'set-cookie') res.headers.append(k, v);
@@ -182,6 +210,19 @@ async function route(env, request) {
       const token = randomId(32);
       await env.DB.prepare('INSERT INTO people (id, name, link_hash, created_at) VALUES (?,?,?,?)').bind(randomId(12), name, await sha256(token), now()).run();
       return adminPage(env, linkNotice(env, name, token));
+    }
+    if (path === '/admin/assign' && post) {
+      const form = await request.formData();
+      const a = await env.DB.prepare(`SELECT id, person_id, name FROM accounts WHERE id = ? AND connected = 1 AND platform IN ('facebook','instagram')`).bind(String(form.get('id'))).first();
+      const to = await env.DB.prepare('SELECT id, name FROM people WHERE id = ?').bind(String(form.get('person'))).first();
+      if (!a || !to) throw new UserError('Account or person not found');
+      if (a.person_id !== to.id) {
+        const waiting = await env.DB.prepare(`SELECT 1 FROM posts WHERE account_id = ?1 AND status IN ('draft','approved','publishing','processing') UNION SELECT 1 FROM engagements WHERE account_id = ?1 AND status IN ('suggested','approved','sending')`).bind(a.id).first();
+        if (waiting) throw new UserError('This account still has waiting posts or comments. Finish or delete them first.');
+        if (await env.DB.prepare('SELECT 1 FROM accounts x JOIN accounts a ON a.platform = x.platform AND a.external_id = x.external_id WHERE a.id = ? AND x.person_id = ?').bind(a.id, to.id).first()) throw new UserError(`${to.name} already has this account`);
+        await env.DB.prepare('UPDATE accounts SET person_id = ?, updated_at = ? WHERE id = ?').bind(to.id, now(), a.id).run();
+      }
+      return adminPage(env, `<p class="warn">${esc(a.name)} now belongs to ${esc(to.name)}.</p>`);
     }
     if (path === '/admin/new-link' && post) {
       const id = String((await request.formData()).get('id'));

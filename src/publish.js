@@ -1,6 +1,6 @@
 // The scheduler. It only ever touches posts that a person approved on the web page.
 import { platforms } from './platforms/index.js';
-import { checkMediaUnchanged } from './core.js';
+import { checkMediaUnchanged, linkedinManual } from './core.js';
 import { now, open, seal } from './util.js';
 
 const PER_RUN = 5;               // stays inside the Workers subrequest limit
@@ -12,9 +12,9 @@ export async function runScheduler(env) {
   await env.DB.prepare(`UPDATE posts SET status = 'needs_check', error = 'The publish run stopped half-way. Check the platform before retrying.', updated_at = ?1
       WHERE status = 'publishing' AND claimed_at < ?2`).bind(now(), now() - STUCK_AFTER).run();
 
-  const { results } = await env.DB.prepare(`SELECT id, status FROM posts
-      WHERE (status = 'approved' AND scheduled_at <= ?1) OR status = 'processing'
-      ORDER BY scheduled_at LIMIT ?2`).bind(now(), PER_RUN).all();
+  const { results } = await env.DB.prepare(`SELECT p.id, p.status FROM posts p JOIN accounts a ON a.id = p.account_id
+      WHERE (p.status = 'approved' AND p.scheduled_at <= ?1 AND (?3 = 0 OR a.platform <> 'linkedin')) OR p.status = 'processing'
+      ORDER BY p.scheduled_at LIMIT ?2`).bind(now(), PER_RUN, linkedinManual(env) ? 1 : 0).all();
   for (const row of results) {
     // A LinkedIn video is sent in many parts, so it gets the rest of this run's request budget.
     if (await publishOne(env, row) === 'linkedin_video') break;
@@ -22,7 +22,7 @@ export async function runScheduler(env) {
   await refreshExpiring(env);
 }
 
-async function publishOne(env, { id, status }) {
+export async function publishOne(env, { id, status }) {
   // Atomic claim: two overlapping runs cannot both publish the same post.
   const claim = await env.DB.prepare(`UPDATE posts SET status = 'publishing', claimed_at = ?1 WHERE id = ?2 AND status = ?3`).bind(now(), id, status).run();
   if (!claim.meta.changes) return;
@@ -49,7 +49,7 @@ async function publishOne(env, { id, status }) {
   }
 }
 
-async function freshToken(env, account) {
+export async function freshToken(env, account) {
   const platform = platforms[account.platform];
   const token = await open(env, account.token_enc);
   if (!account.expires_at || account.expires_at > now() + 600) return token;

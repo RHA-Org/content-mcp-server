@@ -26,6 +26,17 @@ If Facebook Login for Business gives you a configuration ID, put it in `META_CON
 ## When posts go out
 Tuesday, Thursday and Friday at 08:10 Karachi time, one post per account per slot. Change `POST_DAYS` and `POST_TIME_PKT` in `wrangler.jsonc`. A draft can also carry its own time.
 
+LinkedIn is different: its posts go out only when the person presses "Post now", because LinkedIn restricts automated posting (`LINKEDIN_AUTO_POST`).
+
+## Comments, statistics and profiles
+- Claude can read a Page's or Instagram account's recent posts, their numbers and their comments.
+- Claude can put suggested comments on a person's page. LinkedIn comments and replies on the person's own Facebook or Instagram posts can be sent with one click; for every other post the person opens it and pastes the comment.
+- Only replies on own Facebook and Instagram posts can be scheduled. Suggestions are deleted after 30 days.
+- `save_profile_notes` keeps what we know about a person, because LinkedIn gives apps only a name and photo.
+
+## Pages from a business portfolio
+One person can sign in with Facebook and bring in every Page they manage. On `/admin`, give each Page and Instagram account to the person who approves its posts.
+
 ## Images and videos
 Files stay in each person's Google Drive folder, shared as "anyone with the link". JPEG, PNG, MP4 or MOV, 64 MB at most. The worker stores only the link, and refuses to post if the file changed after it was added.
 

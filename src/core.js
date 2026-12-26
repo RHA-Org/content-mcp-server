@@ -34,6 +34,9 @@ export const showTime = (t) => new Date((t + PKT_OFFSET) * 1000).toISOString().s
 
 export class UserError extends Error {}
 
+/** LinkedIn's API terms restrict automated posting, so its posts leave only on the person's own click. */
+export const linkedinManual = (env) => env.LINKEDIN_AUTO_POST !== 'true';
+
 async function person(env, nameOrId) {
   const p = await env.DB.prepare('SELECT id, name FROM people WHERE id = ?1 OR lower(name) = lower(?1)').bind(String(nameOrId || '')).first();
   if (!p) throw new UserError(`No person called "${nameOrId}"`);
@@ -60,7 +63,7 @@ async function mediaFor(env, personId, mediaId) {
   return m;
 }
 
-function parseTime(value) {
+export function parseTime(value) {
   if (!/(Z|[+-]\d\d:\d\d)$/.test(value)) throw new UserError('scheduled_at needs a time zone, for example 2026-12-29T08:10:00+05:00');
   const t = Math.floor(Date.parse(value) / 1000);
   if (!Number.isFinite(t)) throw new UserError('scheduled_at is not a valid date');
@@ -77,7 +80,7 @@ export async function createDraft(env, { person: who, account_id, text = '', med
   const at = scheduled_at ? parseTime(scheduled_at) : await nextFreeSlot(env, a.id);
   await env.DB.prepare('INSERT INTO posts (id, person_id, account_id, text, media_id, scheduled_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
     .bind(id, p.id, a.id, text, media?.id ?? null, at, now(), now()).run();
-  return { id, status: 'draft', platform: a.platform, account: a.name, scheduled_for: showTime(at), next_step: `${p.name} must approve it on the web page before it can post` };
+  return { id, status: 'draft', platform: a.platform, account: a.name, scheduled_for: showTime(at), next_step: linkedinManual(env) && a.platform === 'linkedin' ? `${p.name} presses "Post now" on the web page. LinkedIn posts never go out by timer.` : `${p.name} must approve it on the web page before it can post` };
 }
 
 /** Any edit sends an approved post back to draft, so nobody's approval covers text they never saw. */
