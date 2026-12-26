@@ -13,6 +13,9 @@ The Service is operated by HAIDER Digital Marketing Solutions. Contact: the emai
 - **Account connection data:** the access tokens that a platform issues after the account owner approves the Service. Tokens are encrypted before they are stored in our Cloudflare database and are never shown in logs or in shared documents.
 - **Profile and page data:** the name, username, page name, bio and posts of the connected accounts, as the platform allows the Service to read them.
 - **Content:** drafts, post text, schedules, and links to the images and videos that the account owner provides or approves.
+- **Comments and statistics:** comments on the account owner's own posts, and numbers such as reactions, comments and reach, read when they are needed.
+- **Profile notes:** information about the account owner's work, skills and goals that the owner gives us, so that drafts fit them.
+- **Suggested comments:** links to public posts and a suggested comment for the account owner to send or discard.
 - **Research inputs:** public web pages and public posts used to research topics. We do not collect private messages or private data about other people.
 
 We do not collect payment information, and the Service does not sell data.
@@ -21,6 +24,7 @@ We do not collect payment information, and the Service does not sell data.
 
 - To draft, schedule and publish content that the account owner approves.
 - To read the owner's own posts and page statistics so that monthly reports can be produced.
+- To suggest and, after the account owner's click, send comments and replies.
 - To keep logs of publishing actions, so that each post can be traced.
 
 ## 4. Approval
@@ -34,6 +38,7 @@ The Service uses the official APIs of LinkedIn, Meta (Facebook, Instagram and Th
 ## 6. Storage and retention
 
 - Drafts, post text, schedules and publishing results are kept in our database on Cloudflare.
+- Profile notes are kept until the owner asks for their deletion. Suggested comments are deleted after 30 days. Statistics and comments read from a platform are not stored in our database.
 - Images and videos stay in the account owner's own Google Drive. We store only the link, file type and size. A file must be shared by link so that the platforms can fetch it, which means anyone who has that link can open it.
 - Access tokens are kept only while the connection is active. The owner can disconnect at any time on their own page, and the tokens are then deleted.
 - Network addresses of failed administrator sign-in attempts are recorded to block password guessing.
