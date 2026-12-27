@@ -16,7 +16,7 @@ By connecting an account to the Service, you agree to these terms and to the pri
 
 ## 3. Content you approve
 
-- Nothing is published to a connected account without your approval, unless you have turned on automatic posting for that account (available for Threads only). You are responsible for posts sent this way.
+- Nothing is published to a connected account without your approval, unless you have turned on automatic posting for that account (available for Threads and for accounts connected through Buffer). You are responsible for posts sent this way.
 - You are responsible for the content you approve. It must comply with the rules of each platform and with applicable law.
 - You must not use the Service to post spam, misleading claims, unlawful material, or content that infringes the rights of others.
 

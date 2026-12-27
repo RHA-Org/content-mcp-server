@@ -30,11 +30,13 @@ We do not collect payment information, and the Service does not sell data.
 
 ## 4. Approval
 
-Nothing is published to a connected account without the account owner's approval, unless the owner has turned on automatic posting for that account. Automatic posting is available for Threads only. The owner turns it on and off on their own page.
+Nothing is published to a connected account without the account owner's approval, unless the owner has turned on automatic posting for that account. Automatic posting is available for Threads and for accounts connected through Buffer. The owner turns it on and off on their own page.
 
 ## 5. Platforms
 
 The Service uses the official APIs of LinkedIn, Meta (Facebook, Instagram and Threads) and TikTok. Each platform's own privacy policy also applies to data that platform holds.
+
+An owner can also choose to publish through Buffer (buffer.com). In that case the owner gives the Service their own Buffer API key, which is stored encrypted, and the text and media of each such post are sent to Buffer, whose own privacy policy applies.
 
 ## 6. Storage and retention
 
