@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   connected INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
   connected_by TEXT REFERENCES people(id),
+  auto_post INTEGER NOT NULL DEFAULT 0,
   UNIQUE (person_id, platform, external_id)
 );
 CREATE TABLE IF NOT EXISTS media (
@@ -72,7 +73,9 @@ CREATE TABLE IF NOT EXISTS engagements (
   external_id TEXT,
   error TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  posted_at INTEGER,
+  time_confirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS engagements_person ON engagements(person_id, created_at);
 CREATE INDEX IF NOT EXISTS engagements_due ON engagements(status, scheduled_at);

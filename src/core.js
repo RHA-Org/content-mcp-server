@@ -70,6 +70,10 @@ export function parseTime(value) {
   return t;
 }
 
+/** Only the owner can turn this on, on their own page, and only for the platforms listed here. */
+export const AUTO_POST_PLATFORMS = ['threads'];
+const autoPosts = (a) => Boolean(a.auto_post) && AUTO_POST_PLATFORMS.includes(a.platform);
+
 export async function createDraft(env, { person: who, account_id, text = '', media_id, scheduled_at }) {
   const p = await person(env, who);
   const a = await env.DB.prepare('SELECT * FROM accounts WHERE id = ? AND person_id = ? AND connected = 1').bind(account_id || '', p.id).first();
@@ -78,24 +82,29 @@ export async function createDraft(env, { person: who, account_id, text = '', med
   checkPost(a.platform, text, media);
   const id = randomId(12);
   const at = scheduled_at ? parseTime(scheduled_at) : await nextFreeSlot(env, a.id);
-  await env.DB.prepare('INSERT INTO posts (id, person_id, account_id, text, media_id, scheduled_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
-    .bind(id, p.id, a.id, text, media?.id ?? null, at, now(), now()).run();
+  const auto = autoPosts(a);
+  await env.DB.prepare('INSERT INTO posts (id, person_id, account_id, text, media_id, scheduled_at, created_at, updated_at, status, approved_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8,?9)')
+    .bind(id, p.id, a.id, text, media?.id ?? null, at, now(), auto ? 'approved' : 'draft', auto ? now() : null).run();
+  if (auto) return { id, status: 'approved', platform: a.platform, account: a.name, scheduled_for: showTime(at), next_step: `Goes out by itself. ${p.name} turned on automatic posting for this account.` };
   return { id, status: 'draft', platform: a.platform, account: a.name, scheduled_for: showTime(at), next_step: linkedinManual(env) && a.platform === 'linkedin' ? `${p.name} presses "Post now" on the web page. LinkedIn posts never go out by timer.` : `${p.name} must approve it on the web page before it can post` };
 }
 
-/** Any edit sends an approved post back to draft, so nobody's approval covers text they never saw. */
+/** Any edit sends an approved post back to draft, so nobody's approval covers text they never saw.
+ * The exception is an account whose owner turned on automatic posting. */
 export async function updateDraft(env, { post_id, text, media_id, scheduled_at }) {
-  const post = await env.DB.prepare('SELECT p.*, a.platform FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?').bind(post_id || '').first();
+  const post = await env.DB.prepare('SELECT p.*, a.platform, a.auto_post FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?').bind(post_id || '').first();
   if (!post || !['draft', 'approved', 'failed', 'dry_run'].includes(post.status)) throw new UserError('That post cannot be edited');
   const newText = text ?? post.text;
   const media = await mediaFor(env, post.person_id, media_id === undefined ? post.media_id : media_id);
   checkPost(post.platform, newText, media);
-  const at = scheduled_at ? parseTime(scheduled_at) : post.scheduled_at;
-  const r = await env.DB.prepare(`UPDATE posts SET text = ?, media_id = ?, scheduled_at = ?, status = 'draft', approved_at = NULL, container_id = NULL, error = NULL,
+  const status = autoPosts(post) ? 'approved' : 'draft';
+  let at = scheduled_at ? parseTime(scheduled_at) : post.scheduled_at;
+  if (status === 'approved' && at <= now()) at = await nextFreeSlot(env, post.account_id, post.id);
+  const r = await env.DB.prepare(`UPDATE posts SET text = ?, media_id = ?, scheduled_at = ?, status = ?, approved_at = ?, container_id = NULL, error = NULL,
       version = version + 1, updated_at = ? WHERE id = ? AND version = ?`)
-    .bind(newText, media?.id ?? null, at, now(), post.id, post.version).run();
+    .bind(newText, media?.id ?? null, at, status, status === 'approved' ? now() : null, now(), post.id, post.version).run();
   if (!r.meta.changes) throw new UserError('The post changed at the same moment. Try again.');
-  return { id: post.id, status: 'draft', scheduled_for: showTime(at) };
+  return { id: post.id, status, scheduled_for: showTime(at) };
 }
 
 export async function deleteDraft(env, postId, personId = null) {

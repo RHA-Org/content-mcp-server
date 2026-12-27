@@ -17,7 +17,7 @@ One Cloudflare Worker: Claude drafts posts through it, each person approves thei
 | LINKEDIN_CLIENT_SECRET | LinkedIn app > Auth |
 | META_APP_SECRET | Meta app > App settings > Basic |
 | THREADS_APP_SECRET | Meta app > Threads use case > Settings |
-| TIKTOK_CLIENT_SECRET | TikTok app > Credentials |
+| TIKTOK_CLIENT_SECRET | TikTok app > **Sandbox** (HAIDER_DMS-Sandbox) > Credentials |
 
 ## Login return addresses
 Add `<PUBLIC_URL>/callback/linkedin`, `/callback/facebook`, `/callback/threads` and `/callback/tiktok` to the matching apps.
@@ -29,7 +29,8 @@ Tuesday, Thursday and Friday at 08:10 Karachi time, one post per account per slo
 LinkedIn is different: its posts go out only when the person presses "Post now", because LinkedIn restricts automated posting (`LINKEDIN_AUTO_POST`).
 
 ## Comments, statistics and profiles
-- Claude can read a Page's or Instagram account's recent posts, their numbers and their comments.
+- Claude can read the recent posts and numbers of a Page, Instagram or TikTok account, and the comments on Pages and Instagram.
+- Suggested comments per person per day: 5 in the month of `ENGAGE_START`, then 5 more each month, up to 25. Posts older than `ENGAGE_MAX_AGE_HOURS` (24) are refused; LinkedIn, Instagram and TikTok links are checked from the post id itself.
 - Claude can put suggested comments on a person's page. LinkedIn comments and replies on the person's own Facebook or Instagram posts can be sent with one click; for every other post the person opens it and pastes the comment.
 - Only replies on own Facebook and Instagram posts can be scheduled. Suggestions are deleted after 30 days.
 - `save_profile_notes` keeps what we know about a person, because LinkedIn gives apps only a name and photo.
@@ -48,6 +49,7 @@ Files stay in each person's Google Drive folder, shared as "anyone with the link
 ## Safety rules built in
 - Only the person's own web page can approve. The Claude connector has no approve or publish tool.
 - Editing an approved post sends it back to draft.
+- Exception, Threads only: the owner can press "Post here without asking me" on their own page. New Threads posts then go out at their time without approval. Turning it off returns waiting posts to draft.
 - A failed or interrupted publish is never retried automatically, to avoid double posts.
 - Platform tokens are encrypted in the database. Anyone holding a Google Drive media link can open that file.
 

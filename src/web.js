@@ -1,6 +1,6 @@
 // Web pages: admin (add people), each person's own page (connect, upload, approve) and the Claude sign-in.
 import { platforms, signIns } from './platforms/index.js';
-import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, linkedinManual, UserError } from './core.js';
+import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, linkedinManual, AUTO_POST_PLATFORMS, UserError } from './core.js';
 import { publishOne } from './publish.js';
 import { engagementAction } from './engage.js';
 import { esc, redirect, cookie, setCookie, sign, verify, sha256, safeEqual, randomId, now, seal } from './util.js';
@@ -61,7 +61,7 @@ async function personPage(env, p, notice = '') {
     env.DB.prepare(`SELECT p.*, a.platform, a.name AS account, m.content_type, m.url AS media_url FROM posts p JOIN accounts a ON a.id = p.account_id LEFT JOIN media m ON m.id = p.media_id
         WHERE p.person_id = ? ORDER BY (p.status = 'draft') DESC, p.scheduled_at DESC LIMIT 50`).bind(p.id),
     env.DB.prepare('SELECT * FROM media WHERE person_id = ? ORDER BY created_at DESC LIMIT 12').bind(p.id),
-    env.DB.prepare(`SELECT * FROM engagements WHERE person_id = ? AND status IN ('suggested','approved','failed','needs_check','dry_run') ORDER BY created_at DESC LIMIT 20`).bind(p.id),
+    env.DB.prepare(`SELECT * FROM engagements WHERE person_id = ? AND status IN ('suggested','approved','failed','needs_check','dry_run') ORDER BY created_at DESC LIMIT 40`).bind(p.id),
   ]);
   const button = (action, post, label, cls = '') => `<form method="post" action="/me/${action}"><input type="hidden" name="id" value="${esc(post.id)}"><input type="hidden" name="version" value="${post.version}"><button class="${cls}">${label}</button></form>`;
   const preview = (post) => !post.media_id ? '' : `<p><a href="${esc(post.media_url)}" target="_blank" rel="noopener noreferrer">Open the attached ${post.content_type.startsWith('video/') ? 'video' : 'image'}</a></p>`;
@@ -73,7 +73,7 @@ async function personPage(env, p, notice = '') {
   const engageCard = (e) => {
     const canSend = e.account_id && e.target_id && ['suggested', 'failed', 'dry_run'].includes(e.status);
     const later = e.scheduled_at > now() && e.platform !== 'linkedin';
-    return `<div class="card"><b>${esc(e.platform)}</b> · ${esc(e.status)} ${e.scheduled_at ? `<small>for ${showTime(e.scheduled_at)}</small>` : ''}<br>${esc(e.post_summary)}${e.why ? `<br><small>${esc(e.why)}</small>` : ''}
+    return `<div class="card"><b>${esc(e.platform)}</b> · ${esc(e.status)} ${e.scheduled_at ? `<small>for ${showTime(e.scheduled_at)}</small>` : ''}<br>${esc(e.post_summary)}${e.why ? `<br><small>${esc(e.why)}</small>` : ''}${e.posted_at ? `<br><small>Posted ${showTime(e.posted_at)}${e.time_confirmed ? '' : ' (time not confirmed)'}</small>` : ''}
 <p><a class="btn" href="${esc(e.post_url)}" target="_blank" rel="noopener noreferrer">Open the post</a></p>${e.error ? `<p class="warn">${esc(e.error)}</p>` : ''}
 <form method="post" action="/me/engage"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="version" value="${e.version}"><textarea name="text" aria-label="Comment">${esc(e.text)}</textarea>
 ${canSend ? `<button class="primary" name="do" value="send">${later ? 'Approve for that time' : 'Send comment'}</button>` : ''} <button name="do" value="done">I posted it</button> <button name="do" value="skip">Skip</button></form></div>`;
@@ -81,7 +81,7 @@ ${canSend ? `<button class="primary" name="do" value="send">${later ? 'Approve f
   return page(env, p.name, `${notice}<p>Signed in as <b>${esc(p.name)}</b>.</p>${env.DRY_RUN !== 'false' ? '<p class="warn">Test mode is on. Approved posts are marked "dry_run" and not sent.</p>' : ''}
 <h2>Connect your accounts</h2><p>${signIns.map((k) => platforms[k].configured(env) ? `<a class="btn" href="/connect/${k}">${esc(platforms[k].label)}</a>` : `<small>${esc(platforms[k].label)}: not set up yet. </small>`).join(' ')}</p>
 ${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split(' + ')[0])}: <b>${esc(a.name)}</b> ${a.expires_at ? `<small>sign-in until ${showTime(a.expires_at)}</small>` : ''}
-<form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form></div>`).join('')}
+<form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form>${AUTO_POST_PLATFORMS.includes(a.platform) ? ` <form method="post" action="/me/auto"><input type="hidden" name="id" value="${esc(a.id)}"><input type="hidden" name="on" value="${a.auto_post ? 0 : 1}"><button>${a.auto_post ? 'Turn off automatic posting' : 'Post here without asking me'}</button></form><br><small>${a.auto_post ? 'Automatic posting is on. New posts go out at their time without your approval.' : 'Each post waits for your approval.'}</small>` : ''}</div>`).join('')}
 <h2>Posts</h2><p><small>Usual posting time: ${esc(scheduleText(env))}. A post approved after its time moves to the next free slot.${linkedinManual(env) ? ' LinkedIn posts go out only when you press "Post now".' : ''}</small></p>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
 ${post.error ? `<p class="warn">${esc(post.error)}</p>` : ''}<div>${actions(post)}</div></div>`).join('') || '<p>No posts yet.</p>'}
 ${engage.length ? `<h2>Comments to leave</h2><p><small>Change the words if you like. Where there is no Send button, open the post, paste the comment, then press "I posted it".</small></p>${engage.map(engageCard).join('')}` : ''}
@@ -110,13 +110,18 @@ async function personAction(env, request, p, action) {
       .bind(now(), id, p.id, Number(form.get('version')), at).run();
     if (!r.meta.changes) throw new UserError('This post changed since you opened the page. Read it again, then approve.');
     if (byHand) await publishOne(env, { id, status: 'approved' });
+  } else if (action === 'auto') {
+    const on = form.get('on') === '1' ? 1 : 0;
+    const r = await env.DB.prepare(`UPDATE accounts SET auto_post = ? WHERE id = ? AND person_id = ? AND connected = 1 AND platform IN (${AUTO_POST_PLATFORMS.map(() => '?').join(',')})`).bind(on, id, p.id, ...AUTO_POST_PLATFORMS).run();
+    if (!r.meta.changes) throw new UserError('Automatic posting is not available for that account');
+    if (!on) await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1 WHERE account_id = ? AND person_id = ? AND status = 'approved'`).bind(id, p.id).run();
   } else if (action === 'unapprove') {
     await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND person_id = ? AND status = 'approved'`).bind(now(), id, p.id).run();
   } else if (action === 'delete') {
     await deleteDraft(env, id, p.id);
   } else if (action === 'disconnect') {
     await env.DB.batch([
-      env.DB.prepare('UPDATE accounts SET connected = 0, token_enc = NULL, refresh_enc = NULL, updated_at = ? WHERE id = ? AND person_id = ?').bind(now(), id, p.id),
+      env.DB.prepare('UPDATE accounts SET connected = 0, auto_post = 0, token_enc = NULL, refresh_enc = NULL, updated_at = ? WHERE id = ? AND person_id = ?').bind(now(), id, p.id),
       env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL WHERE account_id = ? AND person_id = ? AND status = 'approved'`).bind(id, p.id),
     ]);
   } else return new Response('Not found', { status: 404 });
@@ -185,7 +190,7 @@ async function route(env, request) {
   // Cross-site form posts are refused. The OAuth helper protects /authorize with its own handle too.
   if (post && request.headers.get('Origin') !== new URL(env.PUBLIC_URL).origin) return new Response('Bad origin', { status: 403 });
 
-  if (path === '/') return page(env, 'Home', '<p>This service drafts, schedules and publishes social posts for accounts their owners connect. Nothing is published without the owner’s approval.</p><p>If you were invited, open your private link.</p>');
+  if (path === '/') return page(env, 'Home', '<p>This service drafts, schedules and publishes social posts for accounts their owners connect. The owner approves each post, or chooses automatic posting for an account.</p><p>If you were invited, open your private link.</p>');
   if (path === '/authorize') return authorize(env, request);
   if (env.TIKTOK_VERIFY_CODE && path === `/tiktok${env.TIKTOK_VERIFY_CODE}.txt`)
     return new Response(`tiktok-developers-site-verification=${env.TIKTOK_VERIFY_CODE}`, { headers: { 'Content-Type': 'text/plain' } });

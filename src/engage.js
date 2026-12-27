@@ -8,6 +8,29 @@ import { now, randomId } from './util.js';
 const KEEP_DAYS = 30;
 const LIMITS = { linkedin: 1250, facebook: 8000, instagram: 2200, threads: 500, tiktok: 150 };
 
+/** Comments to suggest per person per day: 5 in the first month, then 5 more each month, up to 25. */
+export function dailyTarget(env, at = now()) {
+  const month = (t) => { const d = new Date((t + 5 * 3600) * 1000); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+  const start = Date.parse(`${env.ENGAGE_START || '2027-01-01'}T00:00:00+05:00`) / 1000;
+  return Math.min(25, 5 * (Math.max(0, month(at) - month(start)) + 1));
+}
+const maxAgeHours = (env) => Number(env.ENGAGE_MAX_AGE_HOURS) || 24;
+
+/** LinkedIn, Instagram and TikTok build the time of posting into the post's id, so its age can be checked. */
+export function postedAt(link) {
+  let ms = null;
+  const li = linkedinUrn(link)?.match(/(\d+)$/);
+  const ig = String(link).match(/instagram\.com\/(?:[\w.]+\/)?(?:p|reel|tv)\/([\w-]{11})/);
+  const tt = String(link).match(/\/(?:video|photo)\/(\d{15,})/);
+  if (li) ms = Number(BigInt(li[1]) >> 22n);
+  else if (ig) {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    ms = Number(([...ig[1]].reduce((n, c) => n * 64n + BigInt(abc.indexOf(c)), 0n) >> 23n) + 1314220021721n);
+  } else if (tt) ms = Number(BigInt(tt[1]) >> 32n) * 1000;
+  const t = ms && Math.floor(ms / 1000);
+  return t && t > 1300000000 && t < now() + 3600 ? t : null;
+}
+
 async function account(env, accountId, personId = null) {
   const a = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?1 AND connected = 1 AND (?2 IS NULL OR person_id = ?2)').bind(accountId || '', personId).first();
   if (!a) throw new UserError('That account is not connected for this person');
@@ -41,7 +64,7 @@ export async function saveProfileNotes(env, { person, notes }) {
 
 export async function getStatistics(env, { account_id, limit }) {
   const a = await account(env, account_id);
-  if (!platforms[a.platform].recent) throw new UserError(`${platforms[a.platform].label} does not give this app statistics`);
+  if (!platforms[a.platform].recent || platforms[a.platform].canList?.(env) === false) throw new UserError(`${platforms[a.platform].label} does not give this app statistics`);
   const n = Math.min(Math.max(Number(limit) || 10, 1), 15);
   return { platform: a.platform, account: a.name, posts: await platforms[a.platform].recent(env, { token: await freshToken(env, a), account: a, limit: n }) };
 }
@@ -56,7 +79,11 @@ export async function listComments(env, { account_id, post_id }) {
 /** Saves ready-made comments for one person to look at. Each one still needs that person's click. */
 export async function suggestEngagement(env, { person, items }) {
   const p = await getPerson(env, person);
-  if (!Array.isArray(items) || !items.length || items.length > 15) throw new UserError('Send between 1 and 15 items');
+  if (!Array.isArray(items) || !items.length || items.length > 25) throw new UserError('Send between 1 and 25 items');
+  const fresh = items.filter((it) => !it.reply_to_comment_id).length;
+  const midnight = Math.floor((now() + 5 * 3600) / 86400) * 86400 - 5 * 3600;
+  const { n } = await env.DB.prepare(`SELECT COUNT(*) n FROM engagements WHERE person_id = ? AND created_at >= ? AND status <> 'skipped' AND posted_at IS NOT NULL`).bind(p.id, midnight).first();
+  if (n + fresh > dailyTarget(env)) throw new UserError(`${p.name} can get ${dailyTarget(env)} comments a day this month; ${n} are already on the page today`);
   const rows = [];
   for (const [i, it] of items.entries()) {
     const bad = (m) => { throw new UserError(`Item ${i + 1}: ${m}`); };
@@ -70,7 +97,14 @@ export async function suggestEngagement(env, { person, items }) {
     const ok = it.platform === 'threads' ? /(^|\.)threads\.(net|com)$/.test(host) : host === domain || host.endsWith(`.${domain}`);
     if (url.protocol !== 'https:' || !ok) bad(`post_url must be an https link on ${it.platform}`);
 
-    let accountId = null; let target = null;
+    let accountId = null; let target = null; let posted = null; let confirmed = 0;
+    if (!it.reply_to_comment_id) {
+      posted = postedAt(it.post_url);
+      confirmed = posted ? 1 : 0;
+      posted ??= it.posted_at ? parseTime(it.posted_at) : bad('posted_at is needed for this link');
+      const hours = Math.floor((now() - posted) / 3600);
+      if (hours >= maxAgeHours(env) || posted > now() + 3600) bad(`that post is ${hours} hours old; only posts from the last ${maxAgeHours(env)} hours are allowed`);
+    }
     if (it.reply_to_comment_id) {
       const a = await account(env, it.account_id, p.id);
       if (a.platform !== it.platform || !platforms[a.platform].reply) bad('replies are only possible on Facebook and Instagram, with the matching account_id');
@@ -83,9 +117,9 @@ export async function suggestEngagement(env, { person, items }) {
     }
     const at = it.scheduled_at ? parseTime(it.scheduled_at) : null;
     if (at && (!it.reply_to_comment_id)) bad('only replies on your own Facebook and Instagram posts can be scheduled');
-    rows.push([randomId(12), p.id, accountId, it.platform, url.toString(), target, String(it.post_summary || '').slice(0, 400), String(it.why || '').slice(0, 300), text, at, now(), now()]);
+    rows.push([randomId(12), p.id, accountId, it.platform, url.toString(), target, String(it.post_summary || '').slice(0, 400), String(it.why || '').slice(0, 300), text, at, now(), now(), posted, confirmed]);
   }
-  const insert = env.DB.prepare('INSERT INTO engagements (id, person_id, account_id, platform, post_url, target_id, post_summary, why, text, scheduled_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+  const insert = env.DB.prepare('INSERT INTO engagements (id, person_id, account_id, platform, post_url, target_id, post_summary, why, text, scheduled_at, created_at, updated_at, posted_at, time_confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
   await env.DB.batch(rows.map((r) => insert.bind(...r)));
   return { saved: rows.length, next_step: `${p.name} opens ${env.PUBLIC_URL}/me to send, copy or skip each one` };
 }

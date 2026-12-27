@@ -13,13 +13,15 @@ async function tokenCall(env, params) {
   return { token: data.access_token, refresh: data.refresh_token, expiresAt: now() + data.expires_in, openId: data.open_id };
 }
 
+const has = (env, scope) => String(env.TIKTOK_SCOPES || '').split(',').includes(scope);
+
 /** Upload scope only: the video lands in the creator's TikTok inbox and they publish it in the app. */
 export const tiktok = {
   label: 'TikTok',
   configured: (env) => Boolean(env.TIKTOK_CLIENT_KEY && env.TIKTOK_CLIENT_SECRET),
 
   authUrl(env, redirectUri, state) {
-    const q = new URLSearchParams({ client_key: env.TIKTOK_CLIENT_KEY, scope: 'user.info.basic,video.upload', response_type: 'code', redirect_uri: redirectUri, state });
+    const q = new URLSearchParams({ client_key: env.TIKTOK_CLIENT_KEY, scope: env.TIKTOK_SCOPES || 'user.info.basic,video.upload', response_type: 'code', redirect_uri: redirectUri, state });
     return `https://www.tiktok.com/v2/auth/authorize/?${q}`;
   },
 
@@ -30,8 +32,18 @@ export const tiktok = {
   },
 
   async profile(env, { token }) {
-    const { data } = await api(env, 'TikTok profile', `${base}/user/info/?fields=open_id,display_name,avatar_url`, { headers: { Authorization: `Bearer ${token}` } });
-    return { display_name: data.data?.user?.display_name, picture: data.data?.user?.avatar_url, note: 'Bio and statistics need extra TikTok permissions.' };
+    const fields = ['display_name', 'avatar_url'];
+    if (has(env, 'user.info.profile')) fields.push('username', 'bio_description', 'profile_deep_link', 'is_verified');
+    if (has(env, 'user.info.stats')) fields.push('follower_count', 'following_count', 'likes_count', 'video_count');
+    const { data } = await api(env, 'TikTok profile', `${base}/user/info/?fields=${fields.join(',')}`, { headers: { Authorization: `Bearer ${token}` } });
+    return data.data?.user || {};
+  },
+
+  canList: (env) => has(env, 'video.list'),
+  async recent(env, { token, limit }) {
+    const { data } = await api(env, 'TikTok videos', `${base}/video/list/?fields=id,title,video_description,create_time,share_url,view_count,like_count,comment_count,share_count`, json(token, { max_count: limit }));
+    return (data.data?.videos || []).map((v) => ({ post_id: v.id, text: (v.title || v.video_description || '').slice(0, 300), posted: new Date(v.create_time * 1000).toISOString(), link: v.share_url,
+      views: v.view_count ?? null, likes: v.like_count ?? null, comments: v.comment_count ?? null, shares: v.share_count ?? null }));
   },
 
   refresh: (env, { refresh }) => tokenCall(env, { grant_type: 'refresh_token', refresh_token: refresh }),

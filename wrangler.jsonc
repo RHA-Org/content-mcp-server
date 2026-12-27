@@ -18,6 +18,9 @@
     // Tuesday, Thursday, Friday (0 = Sunday), Karachi time
     "POST_DAYS": "2,4,5",
     "POST_TIME_PKT": "08:10",
+    // Suggested comments per person per day: 5 in this month, then +5 every month up to 25
+    "ENGAGE_START": "2027-01-01",
+    "ENGAGE_MAX_AGE_HOURS": "24",
     "LINKEDIN_VERSION": "202611",
     "GRAPH_VERSION": "v27.0",
     "PRIVACY_URL": "https://haydraly-org.github.io/content-mcp-server/PRIVACY.html",
@@ -26,7 +29,9 @@
     "META_APP_ID": "1974589360647518",
     "META_CONFIG_ID": "1198836862882631",
     "THREADS_APP_ID": "936458966155145",
-    "TIKTOK_CLIENT_KEY": "awqjigritdia1emq",
+    // TikTok Sandbox "HAIDER_DMS-Sandbox" (up to 10 own accounts, no review). The Production key is awqjigritdia1emq.
+    "TIKTOK_CLIENT_KEY": "sbaw39dhelpbvxdwab",
+    "TIKTOK_SCOPES": "user.info.basic,user.info.profile,user.info.stats,video.list,video.upload",
     "TIKTOK_VERIFY_CODE": "wmaaBdGDND6QEgUQLVJxfbw2WQ6u8Jl7"
   }
 }

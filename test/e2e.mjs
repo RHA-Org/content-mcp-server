@@ -20,6 +20,7 @@ async function fake(req) {
   if (k.endsWith('/oauth/access_token') && u.host === 'graph.facebook.com') return json({ access_token: 'fb-token' });
   if (k.endsWith('/me/accounts')) return json({ data: [{ id: 'p1', name: 'My Page', access_token: 'page-token', instagram_business_account: { id: 'ig1', username: 'my_ig' } }] });
   if (k.startsWith('POST api.linkedin.com/rest/socialActions/')) return json({}, { status: 201, headers: { 'x-restli-id': '99' } });
+  if (k.endsWith('/video/list/')) return json({ data: { videos: [{ id: '1', title: 'Clip', create_time: 1, view_count: 9 }] } });
   if (k.endsWith('/p1/posts')) return json({ data: [{ id: 'p1_1', message: 'Hi', reactions: { summary: { total_count: 4 } }, comments: { summary: { total_count: 1 } }, shares: { count: 2 } }] });
   if (k === 'GET graph.facebook.com/v27.0/p1') return json({ id: 'p1', name: 'My Page', about: 'About text' });
   if (k === 'GET graph.facebook.com/v27.0/ig1') return json({ id: 'ig1', username: 'my_ig', biography: 'Bio text' });
@@ -52,7 +53,7 @@ const start = (DRY_RUN) => new Miniflare(convertV4MiniflareOptions({
   d1Databases: ['DB'], kvNamespaces: ['OAUTH_KV'], outboundService: fake,
   bindings: { PUBLIC_URL: BASE, BRAND: 'Test', DRY_RUN, POST_DAYS: '2,4,5', POST_TIME_PKT: '08:10', LINKEDIN_VERSION: '202611', GRAPH_VERSION: 'v27.0',
     LINKEDIN_CLIENT_ID: 'x', LINKEDIN_CLIENT_SECRET: 'x', META_APP_ID: 'x', META_APP_SECRET: 'x', THREADS_APP_ID: 'x', THREADS_APP_SECRET: 'x',
-    TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'x', ADMIN_PASSWORD: 'a-long-test-password', TOKEN_KEY: 'k'.repeat(32), SESSION_KEY: 's'.repeat(32) },
+    TIKTOK_SCOPES: 'user.info.basic,user.info.profile,user.info.stats,video.list,video.upload', TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'x', ADMIN_PASSWORD: 'a-long-test-password', TOKEN_KEY: 'k'.repeat(32), SESSION_KEY: 's'.repeat(32) },
 }));
 
 async function run(dry) {
@@ -189,11 +190,19 @@ async function run(dry) {
   // suggested comments: nothing is sent until the person clicks
   assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ platform: 'linkedin', post_url: 'https://evil.example/x', text: 'a' }] })).error, /must be an https link/);
   assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ platform: 'linkedin', post_url: 'https://notlinkedin.com/x', text: 'a' }] })).error, /must be an https link/);
+  assert.equal((await tool('get_statistics', { account_id: id('tiktok') })).posts[0].views, 9);
+  assert.equal((await tool('server_status')).daily_comment_target, 5);
+  const liId = (hoursAgo) => (BigInt(Date.now() - hoursAgo * 3600e3) << 22n).toString();
+  const li2 = (h) => ({ platform: 'linkedin', post_url: `https://www.linkedin.com/posts/someone_topic-activity-${liId(h)}-AbCd`, text: 'Good point' });
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: [li2(25)] })).error, /25 hours old/);
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ ...li2(48), posted_at: new Date().toISOString() }] })).error, /48 hours old/, 'a claimed time never beats the real one');
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: [{ platform: 'facebook', post_url: 'https://www.facebook.com/x/posts/1', text: 'a' }] })).error, /posted_at is needed/);
+  assert.match((await tool('suggest_engagement', { person: 'Haider', items: Array(6).fill(li2(2)) })).error, /5 comments a day/);
   calls.length = 0;
   const soon = new Date(Date.now() + 3600e3).toISOString();
   const made = await tool('suggest_engagement', { person: 'Haider', items: [
-    { platform: 'linkedin', post_url: 'https://www.linkedin.com/posts/someone_topic-activity-7401234567890123456-AbCd', post_summary: '<b>Someone</b>', text: 'Good point' },
-    { platform: 'instagram', post_url: 'https://www.instagram.com/p/abc/', text: 'Lovely' },
+    { platform: 'linkedin', post_url: 'https://www.linkedin.com/posts/someone_topic-activity-' + liId(3) + '-AbCd', post_summary: '<b>Someone</b>', text: 'Good point' },
+    { platform: 'instagram', post_url: 'https://www.instagram.com/p/abc/', text: 'Lovely', posted_at: new Date(Date.now() - 3600e3).toISOString() },
     { platform: 'facebook', post_url: 'https://www.facebook.com/p1/posts/1', text: 'Thank you', account_id: id('facebook'), reply_to_comment_id: 'p1_1_5', scheduled_at: soon },
   ] });
   assert.equal(made.saved, 3, JSON.stringify(made));
@@ -233,6 +242,21 @@ async function run(dry) {
   await db.prepare("UPDATE accounts SET connected = 0 WHERE platform = 'facebook'").run();
   await again();
   assert.deepEqual(await owner(), [{ person_id: amna.id, connected: 0 }], 'a disconnected Page stays disconnected');
+
+  // Threads can post without approval, only after the owner turns it on; LinkedIn never can
+  const th = id('threads');
+  assert.equal((await tool('create_draft', { person: 'Haider', account_id: th, text: 'waits' })).status, 'draft');
+  assert.equal((await call('/me/auto', { method: 'POST', form: { id: li.id, on: '1' } })).status, 400);
+  assert.equal((await call('/me/auto', { method: 'POST', form: { id: th, on: '1' } })).status, 303);
+  const autoPost = await tool('create_draft', { person: 'Haider', account_id: th, text: 'goes out' });
+  assert.equal(autoPost.status, 'approved');
+  assert.equal((await tool('update_draft', { post_id: autoPost.id, text: 'goes out, edited' })).status, 'approved');
+  await db.prepare('UPDATE posts SET scheduled_at = 1 WHERE id = ?').bind(autoPost.id).run();
+  await cron(); await cron();
+  assert.equal((await db.prepare('SELECT status FROM posts WHERE id = ?').bind(autoPost.id).first()).status, dry === 'true' ? 'dry_run' : 'published');
+  const next = await tool('create_draft', { person: 'Haider', account_id: th, text: 'then stopped' });
+  await call('/me/auto', { method: 'POST', form: { id: th, on: '0' } });
+  assert.equal((await db.prepare('SELECT status FROM posts WHERE id = ?').bind(next.id).first()).status, 'draft', 'turning it off holds waiting posts');
 
   // two drafts for one account take two different slots
   const a1 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'one' });
