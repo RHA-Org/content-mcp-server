@@ -1,5 +1,5 @@
 // The scheduler. It only ever touches posts that a person approved on the web page.
-import { platforms } from './platforms/index.js';
+import { platforms, sender } from './platforms/index.js';
 import { checkMediaUnchanged, linkedinManual } from './core.js';
 import { now, open, seal } from './util.js';
 
@@ -35,7 +35,7 @@ export async function publishOne(env, { id, status }) {
     if (!account?.connected) throw new Error('The account was disconnected');
     const media = post.media_id ? await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(post.media_id).first() : null;
     if (media && status === 'approved') await checkMediaUnchanged(media);
-    const platform = platforms[account.platform];
+    const platform = sender(account);
     const token = await freshToken(env, account);
     const args = { token, account, post, media, mediaUrl: media ? media.url : null };
     if (status === 'processing' && now() - post.approved_at > PROCESSING_LIMIT && now() - post.scheduled_at > PROCESSING_LIMIT)
@@ -65,7 +65,7 @@ async function saveRefreshed(env, account, t) {
 
 async function refreshExpiring(env) {
   if (env.DRY_RUN !== 'false') return;
-  const { results } = await env.DB.prepare(`SELECT * FROM accounts WHERE connected = 1 AND platform = 'threads' AND expires_at BETWEEN ?1 AND ?2 LIMIT 5`)
+  const { results } = await env.DB.prepare(`SELECT * FROM accounts WHERE connected = 1 AND platform = 'threads' AND external_id NOT LIKE 'buffer:%' AND expires_at BETWEEN ?1 AND ?2 LIMIT 5`)
     .bind(now(), now() + 7 * 86400).all();
   for (const a of results) {
     try { await saveRefreshed(env, a, await platforms.threads.refresh(env, { token: await open(env, a.token_enc) })); }

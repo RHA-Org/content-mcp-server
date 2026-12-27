@@ -1,5 +1,6 @@
 // Rules shared by the web pages, the Claude connector and the scheduler.
 import { now, randomId } from './util.js';
+import { viaBuffer } from './platforms/index.js';
 import { TIKTOK_MAX_BYTES } from './platforms/tiktok.js';
 
 export const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
@@ -70,9 +71,9 @@ export function parseTime(value) {
   return t;
 }
 
-/** Only the owner can turn this on, on their own page, and only for the platforms listed here. */
-export const AUTO_POST_PLATFORMS = ['threads'];
-const autoPosts = (a) => Boolean(a.auto_post) && AUTO_POST_PLATFORMS.includes(a.platform);
+/** Automatic posting: Threads, and any account that posts through Buffer. Only the owner can turn it on, on their own page. */
+export const canAutoPost = (a) => a.platform === 'threads' || viaBuffer(a);
+const autoPosts = (a) => Boolean(a.auto_post) && canAutoPost(a);
 
 export async function createDraft(env, { person: who, account_id, text = '', media_id, scheduled_at }) {
   const p = await person(env, who);
@@ -92,12 +93,12 @@ export async function createDraft(env, { person: who, account_id, text = '', med
 /** Any edit sends an approved post back to draft, so nobody's approval covers text they never saw.
  * The exception is an account whose owner turned on automatic posting. */
 export async function updateDraft(env, { post_id, text, media_id, scheduled_at }) {
-  const post = await env.DB.prepare('SELECT p.*, a.platform, a.auto_post FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?').bind(post_id || '').first();
+  const post = await env.DB.prepare('SELECT p.*, a.platform, a.auto_post, a.external_id AS account_external FROM posts p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?').bind(post_id || '').first();
   if (!post || !['draft', 'approved', 'failed', 'dry_run'].includes(post.status)) throw new UserError('That post cannot be edited');
   const newText = text ?? post.text;
   const media = await mediaFor(env, post.person_id, media_id === undefined ? post.media_id : media_id);
   checkPost(post.platform, newText, media);
-  const status = autoPosts(post) ? 'approved' : 'draft';
+  const status = autoPosts({ ...post, external_id: post.account_external }) ? 'approved' : 'draft';
   let at = scheduled_at ? parseTime(scheduled_at) : post.scheduled_at;
   if (status === 'approved' && at <= now()) at = await nextFreeSlot(env, post.account_id, post.id);
   const r = await env.DB.prepare(`UPDATE posts SET text = ?, media_id = ?, scheduled_at = ?, status = ?, approved_at = ?, container_id = NULL, error = NULL,

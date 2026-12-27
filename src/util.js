@@ -26,14 +26,28 @@ export async function safeEqual(a, b) {
   return diff === 0;
 }
 
-function need(env, name) {
-  if (!env[name] || String(env[name]).length < 16) throw new Error(`Secret ${name} is missing or shorter than 16 characters`);
-  return env[name];
+// TOKEN_KEY and SESSION_KEY are made by the server itself on its first timer run and kept in KV, apart from
+// the database that holds the encrypted tokens. A Cloudflare secret with the same name wins.
+const OWN_KEYS = ['TOKEN_KEY', 'SESSION_KEY'];
+const kept = {};
+async function need(env, name) {
+  const value = env[name] || (kept[name] ??= await env.OAUTH_KV.get(`own-key:${name}`));
+  if (!value || String(value).length < 16) { kept[name] = undefined; throw new Error('Server setup is not finished: its keys are missing'); }
+  return value;
+}
+/** Runs only from the timer, so two visitors can never create two different keys. */
+export async function ensureKeys(env) {
+  for (const name of OWN_KEYS) {
+    if (env[name] || (await env.OAUTH_KV.get(`own-key:${name}`))) continue;
+    if (name === 'TOKEN_KEY' && (await env.DB.prepare('SELECT 1 FROM accounts WHERE token_enc IS NOT NULL').first())) throw new Error('TOKEN_KEY is missing although accounts are connected');
+    await env.OAUTH_KV.put(`own-key:${name}`, randomId(32));
+    console.log(JSON.stringify({ event: 'key_created', name }));
+  }
 }
 
 // Tokens at rest: AES-GCM with a key derived from the TOKEN_KEY secret.
 async function aesKey(env) {
-  const raw = await crypto.subtle.digest('SHA-256', enc.encode(need(env, 'TOKEN_KEY')));
+  const raw = await crypto.subtle.digest('SHA-256', enc.encode(await need(env, 'TOKEN_KEY')));
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 export async function seal(env, text) {
@@ -50,7 +64,7 @@ export async function open(env, sealed) {
 
 // Signed, expiring values for session cookies and OAuth "state".
 async function hmac(env, data) {
-  const key = await crypto.subtle.importKey('raw', enc.encode(need(env, 'SESSION_KEY')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', enc.encode(await need(env, 'SESSION_KEY')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
 }
 export async function sign(env, payload, ttlSeconds) {

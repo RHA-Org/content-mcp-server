@@ -2,13 +2,14 @@
 import { Miniflare, Response, convertV4MiniflareOptions } from 'miniflare';
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 execSync('npx wrangler deploy --dry-run --outdir .wrangler/test-build', { stdio: 'ignore' });
 const BASE = 'https://localhost';
 const calls = [];
 let fileSize = 2048;
+let bufferPosts = [];
 const json = (o, init) => Response.json(o, init);
 async function fake(req) {
   const u = new URL(req.url); const k = `${req.method} ${u.host}${u.pathname}`; calls.push(k);
@@ -44,6 +45,15 @@ async function fake(req) {
   if (k.endsWith('/v2/user/info/')) return json({ data: { user: { display_name: 'Tik' } }, error: { code: 'ok' } });
   if (k.endsWith('/inbox/video/init/')) return json({ data: { publish_id: 'pub1', upload_url: 'https://upload.example/tt' }, error: { code: 'ok' } });
   if (k.endsWith('/status/fetch/')) return json({ data: { status: 'SEND_TO_USER_INBOX' }, error: { code: 'ok' } });
+  if (u.host === 'www.tiktok.com' && u.pathname === '/oembed') return json({ title: 'T', author_name: 'A', html: '<blockquote></blockquote>' });
+  if (u.host === 'api.buffer.com') {
+    assert.equal(req.headers.get('authorization'), 'Bearer buf-key');
+    const { query, variables: v } = await req.json();
+    if (query.includes('organizations')) return json({ data: { account: { organizations: [{ id: 'org1' }] } } });
+    if (query.includes('channels(')) return json({ data: { channels: [{ id: 'c1', name: 'me', displayName: 'Me TT', service: 'tiktok' }, { id: 'c2', name: 'ig', displayName: 'Me IG', service: 'instagram' }, { id: 'c3', name: 'li', service: 'linkedin' }] } });
+    if (query.includes('createPost')) { bufferPosts.push(v.input); return json({ data: { createPost: { post: { id: 'bp' + bufferPosts.length } } } }); }
+    return json({ data: { post: v.id === 'bp1' ? { status: 'sent', externalLink: 'https://www.tiktok.com/@me/video/1' } : { status: 'error', error: { message: 'bad ratio' } } } });
+  }
   if (u.host === 'files.example') return new Response(Buffer.alloc(fileSize, 1), { headers: { 'content-type': u.pathname.endsWith('mp4') ? 'video/mp4' : 'image/jpeg', 'content-length': String(fileSize) } });
   return json({ message: `unexpected ${k}` }, { status: 500 });
 }
@@ -53,7 +63,7 @@ const start = (DRY_RUN) => new Miniflare(convertV4MiniflareOptions({
   d1Databases: ['DB'], kvNamespaces: ['OAUTH_KV'], outboundService: fake,
   bindings: { PUBLIC_URL: BASE, BRAND: 'Test', DRY_RUN, POST_DAYS: '2,4,5', POST_TIME_PKT: '08:10', LINKEDIN_VERSION: '202611', GRAPH_VERSION: 'v27.0',
     LINKEDIN_CLIENT_ID: 'x', LINKEDIN_CLIENT_SECRET: 'x', META_APP_ID: 'x', META_APP_SECRET: 'x', THREADS_APP_ID: 'x', THREADS_APP_SECRET: 'x',
-    TIKTOK_SCOPES: 'user.info.basic,user.info.profile,user.info.stats,video.list,video.upload', TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'x', ADMIN_PASSWORD: 'a-long-test-password', TOKEN_KEY: 'k'.repeat(32), SESSION_KEY: 's'.repeat(32) },
+    TIKTOK_SCOPES: 'user.info.basic,user.info.profile,user.info.stats,video.list,video.upload', TIKTOK_CLIENT_KEY: 'x', TIKTOK_CLIENT_SECRET: 'tt-secret', ADMIN_PASSWORD: 'a-long-test-password' },
 }));
 
 async function run(dry) {
@@ -69,6 +79,16 @@ async function run(dry) {
     for (const c of res.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('='); jar[kv.slice(0, i)] = kv.slice(i + 1); }
     return res;
   };
+
+  // the server makes its own keys on the first timer run, once
+  assert.notEqual((await call('/admin/login', { method: 'POST', form: { password: 'a-long-test-password' } })).status, 303, 'no sign-in before the keys exist');
+  const kv = await mf.getKVNamespace('OAUTH_KV');
+  const tick = async () => (await (await mf.getWorker()).scheduled({ cron: '*/10 * * * *' }));
+  await tick();
+  const key1 = await kv.get('own-key:TOKEN_KEY');
+  assert.ok(key1.length > 30 && key1 !== (await kv.get('own-key:SESSION_KEY')));
+  await tick();
+  assert.equal(await kv.get('own-key:TOKEN_KEY'), key1, 'keys never change');
 
   // admin
   assert.equal((await call('/admin')).status, 401);
@@ -257,6 +277,51 @@ async function run(dry) {
   const next = await tool('create_draft', { person: 'Haider', account_id: th, text: 'then stopped' });
   await call('/me/auto', { method: 'POST', form: { id: th, on: '0' } });
   assert.equal((await db.prepare('SELECT status FROM posts WHERE id = ?').bind(next.id).first()).status, 'draft', 'turning it off holds waiting posts');
+
+  // Buffer: hands-free public TikTok
+  bufferPosts = [];
+  assert.equal((await call('/me/buffer', { method: 'POST', form: { key: 'buf-key' } })).status, 303);
+  const bufs = (await db.prepare("SELECT * FROM accounts WHERE external_id LIKE 'buffer:%' ORDER BY external_id").all()).results;
+  assert.deepEqual(bufs.map((b) => b.platform), ['tiktok', 'instagram'], 'LinkedIn is never added through Buffer');
+  assert.ok(bufs.every((b) => !b.token_enc.includes('buf-key')), 'the Buffer key is encrypted');
+  assert.match((await tool('get_statistics', { account_id: bufs[0].id })).error, /only posts/);
+  const directTT = accounts.find((a) => a.platform === 'tiktok').account_id;
+  assert.equal((await call('/me/auto', { method: 'POST', form: { id: directTT, on: '1' } })).status, 400, 'the inbox route cannot be automatic');
+  assert.equal((await tool('create_draft', { person: 'Haider', account_id: bufs[0].id, text: 'asks first', media_id: vid.media_id })).status, 'draft');
+  for (const b of bufs) assert.equal((await call('/me/auto', { method: 'POST', form: { id: b.id, on: '1' } })).status, 303);
+  const tt = await tool('create_draft', { person: 'Haider', account_id: bufs[0].id, text: 'My clip', media_id: vid.media_id });
+  assert.equal(tt.status, 'approved');
+  await db.prepare('UPDATE posts SET scheduled_at = 1 WHERE id = ?').bind(tt.id).run();
+  await cron(); await cron();
+  const ig = await tool('create_draft', { person: 'Haider', account_id: bufs[1].id, text: 'My picture', media_id: img.media_id });
+  await db.prepare('UPDATE posts SET scheduled_at = 1 WHERE id = ?').bind(ig.id).run();
+  await cron(); await cron(); await cron();
+  const st = async (x) => db.prepare('SELECT status, external_id, error FROM posts WHERE id = ?').bind(x).first();
+  if (dry === 'true') {
+    assert.equal((await st(tt.id)).status, 'dry_run'); assert.equal(bufferPosts.length, 0);
+  } else {
+    assert.deepEqual(await st(tt.id), { status: 'published', external_id: 'https://www.tiktok.com/@me/video/1', error: null });
+    assert.match((await st(ig.id)).error, /bad ratio/);
+    assert.equal(bufferPosts.length, 2, 'each post was sent once');
+    assert.equal(bufferPosts[0].channelId, 'c1'); assert.equal(bufferPosts[0].schedulingType, 'automatic');
+    assert.deepEqual(bufferPosts[1].metadata, { instagram: { type: 'post', shouldShareToFeed: true } });
+    const file = new URL(bufferPosts[0].assets[0].video.url).pathname;
+    const got = await call(file);
+    assert.equal(got.status, 200); assert.equal((await got.arrayBuffer()).byteLength, 2048);
+    assert.equal((await call(file.replace('/media/', '/media/x'))).status, 404, 'a changed link opens nothing');
+  }
+  assert.ok((await tool('tiktok_embed_code', { url: 'https://www.tiktok.com/@a/video/1' })).html);
+  assert.match((await tool('tiktok_embed_code', { url: 'https://evil.example/' })).error, /TikTok link/);
+
+  // TikTok webhook: only a correctly signed message can disconnect an account
+  const hook = (t, body, secret) => call('/webhooks/tiktok', { method: 'POST', origin: null, body, headers: { 'tiktok-signature': `t=${t},s=${createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}` } });
+  const t0 = Math.floor(Date.now() / 1000); const msg = JSON.stringify({ event: 'authorization.removed', user_openid: 'o1', content: '{"reason":1}' });
+  const linked = async () => (await db.prepare('SELECT connected FROM accounts WHERE id = ?').bind(directTT).first()).connected;
+  assert.equal((await hook(t0, msg, 'wrong')).status, 401);
+  assert.equal((await hook(t0 - 900, msg, 'tt-secret')).status, 401, 'an old message is refused');
+  assert.equal(await linked(), 1);
+  assert.equal((await hook(t0, msg, 'tt-secret')).status, 200);
+  assert.equal(await linked(), 0);
 
   // two drafts for one account take two different slots
   const a1 = await tool('create_draft', { person: 'Haider', account_id: id('threads'), text: 'one' });

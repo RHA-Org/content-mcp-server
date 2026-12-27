@@ -1,5 +1,6 @@
 // The Claude connector (MCP over streamable HTTP). There is deliberately NO approve tool.
 import { dailyTarget, getProfile, saveProfileNotes, getStatistics, listComments, suggestEngagement, listEngagement } from './engage.js';
+import { viaBuffer } from './platforms/index.js';
 import { createDraft, updateDraft, deleteDraft, mediaFromUrl, getPerson, scheduleText, showTime, UserError } from './core.js';
 
 const s = (description) => ({ type: 'string', description });
@@ -13,7 +14,7 @@ const TOOLS = [
   tool('list_media', 'Images and videos saved for one person.', { person: s('Name or id') }, ['person'], true),
   tool('add_media_from_url', 'Save an image or video from an https link (a Google Drive link must be shared with anyone with the link).',
     { person: s('Name or id'), url: s('https link to the file'), label: s('Short description') }, ['person', 'url']),
-  tool('create_draft', 'Create a draft post. It is NOT published until that person approves it on the web page, unless the owner turned on automatic posting for that account (Threads only).',
+  tool('create_draft', 'Create a draft post. It is NOT published until that person approves it on the web page, unless the owner turned on automatic posting for that account.',
     { person: s('Name or id'), account_id: s('From list_accounts'), text: s('Post text or caption'), media_id: s('From list_media'), scheduled_at: s('ISO time with zone. Leave out to use the next free posting slot of this account (see server_status)') }, ['person', 'account_id', 'text']),
   tool('update_draft', 'Change a post. An approved post goes back to draft and needs approval again.',
     { post_id: s('Post id'), text: s('New text'), media_id: s('New media id'), scheduled_at: s('New ISO time with zone') }, ['post_id']),
@@ -30,6 +31,7 @@ const TOOLS = [
       why: s('Why it fits this person'), text: s('The comment'), account_id: s('Only for a reply'), reply_to_comment_id: s('Only for a reply on their own Facebook or Instagram post; from list_comments'),
       scheduled_at: s('Only for such a reply: ISO time with zone') } } } }, ['person', 'items']),
   tool('list_engagement', 'Suggested comments and what happened to them.', { person: s('Name or id'), status: s('Filter by status') }, ['person'], true),
+  tool('tiktok_embed_code', 'HTML that shows a public TikTok video inside a blog post or website.', { url: s('https link of the video') }, ['url'], true),
   tool('list_posts', 'Recent posts with status, time and any error.', { person: s('Name or id'), status: s('Filter by status') }, [], true),
 ];
 
@@ -43,8 +45,8 @@ const run = {
   },
   async list_accounts(env, a) {
     const p = await getPerson(env, a.person);
-    const { results } = await env.DB.prepare('SELECT id AS account_id, platform, name, expires_at FROM accounts WHERE person_id = ? AND connected = 1').bind(p.id).all();
-    return results.map(({ expires_at, ...r }) => ({ ...r, sign_in_expires: expires_at ? showTime(expires_at) : null }));
+    const { results } = await env.DB.prepare('SELECT id AS account_id, platform, name, expires_at, external_id, auto_post FROM accounts WHERE person_id = ? AND connected = 1').bind(p.id).all();
+    return results.map(({ expires_at, external_id, auto_post, ...r }) => ({ ...r, posts_through: viaBuffer({ external_id }) ? 'Buffer (public, automatic)' : 'our own app', automatic_posting: Boolean(auto_post), sign_in_expires: expires_at ? showTime(expires_at) : null }));
   },
   async list_media(env, a) {
     const p = await getPerson(env, a.person);
@@ -60,6 +62,13 @@ const run = {
   create_draft: createDraft,
   update_draft: updateDraft,
   delete_draft: (env, a) => deleteDraft(env, a.post_id),
+  async tiktok_embed_code(env, a) {
+    if (!/^https:\/\/(www|vm|vt|m)\.tiktok\.com\//.test(a.url || '')) throw new UserError('Give an https TikTok link');
+    const res = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(a.url)}`);
+    const d = res.ok ? await res.json() : {};
+    if (!d.html) throw new UserError('TikTok gave no embed code. Is the video public?');
+    return { title: d.title, author: d.author_name, html: d.html };
+  },
   async list_posts(env, a) {
     const personId = a.person ? (await getPerson(env, a.person)).id : null;
     const { results } = await env.DB.prepare(`SELECT p.id, pe.name AS person, a.platform, a.name AS account, p.text, p.media_id, p.status, p.scheduled_at, p.external_id, p.error

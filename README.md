@@ -12,8 +12,6 @@ One Cloudflare Worker: Claude drafts posts through it, each person approves thei
 | Secret | Where the value comes from |
 |---|---|
 | ADMIN_PASSWORD | You choose it (12+ characters) |
-| TOKEN_KEY | Random, 32+ characters from a password manager. Changing it disconnects every account |
-| SESSION_KEY | A second random value, 32+ characters |
 | LINKEDIN_CLIENT_SECRET | LinkedIn app > Auth |
 | META_APP_SECRET | Meta app > App settings > Basic |
 | THREADS_APP_SECRET | Meta app > Threads use case > Settings |
@@ -27,6 +25,12 @@ If Facebook Login for Business gives you a configuration ID, put it in `META_CON
 Tuesday, Thursday and Friday at 08:10 Karachi time, one post per account per slot. Change `POST_DAYS` and `POST_TIME_PKT` in `wrangler.jsonc`. A draft can also carry its own time.
 
 LinkedIn is different: its posts go out only when the person presses "Post now", because LinkedIn restricts automated posting (`LINKEDIN_AUTO_POST`).
+
+## Public posting through Buffer
+TikTok gives public direct posting only to audited apps, and Meta shows posts publicly only after the app is published. Buffer's free plan (3 channels per account) has both approvals. Each person makes a free Buffer account, connects TikTok, Facebook and Instagram there, and pastes their own API key on their page. The key is encrypted like every other token. Buffer fetches the file from a signed `/media/...` link that works for one day.
+
+## TikTok webhook
+`<PUBLIC_URL>/webhooks/tiktok` checks TikTok's signature and forgets the tokens when someone removes the app.
 
 ## Comments, statistics and profiles
 - Claude can read the recent posts and numbers of a Page, Instagram or TikTok account, and the comments on Pages and Instagram.
@@ -48,8 +52,9 @@ Files stay in each person's Google Drive folder, shared as "anyone with the link
 
 ## Safety rules built in
 - Only the person's own web page can approve. The Claude connector has no approve or publish tool.
+- `TOKEN_KEY` and `SESSION_KEY` are made by the worker itself on its first timer run and kept in KV (`own-key:*`). Never delete them: every account would have to connect again.
 - Editing an approved post sends it back to draft.
-- Exception, Threads only: the owner can press "Post here without asking me" on their own page. New Threads posts then go out at their time without approval. Turning it off returns waiting posts to draft.
+- Exception, Threads and accounts that post through Buffer: the owner can press "Post here without asking me" on their own page. New posts there then go out at their time without approval. Turning it off returns waiting posts to draft.
 - A failed or interrupted publish is never retried automatically, to avoid double posts.
 - Platform tokens are encrypted in the database. Anyone holding a Google Drive media link can open that file.
 

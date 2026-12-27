@@ -1,6 +1,7 @@
 // Web pages: admin (add people), each person's own page (connect, upload, approve) and the Claude sign-in.
-import { platforms, signIns } from './platforms/index.js';
-import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, linkedinManual, AUTO_POST_PLATFORMS, UserError } from './core.js';
+import { platforms, signIns, viaBuffer } from './platforms/index.js';
+import { bufferChannels } from './platforms/buffer.js';
+import { mediaFromUrl, deleteDraft, showTime, checkPost, nextFreeSlot, scheduleText, linkedinManual, canAutoPost, UserError } from './core.js';
 import { publishOne } from './publish.js';
 import { engagementAction } from './engage.js';
 import { esc, redirect, cookie, setCookie, sign, verify, sha256, safeEqual, randomId, now, seal } from './util.js';
@@ -45,7 +46,7 @@ const passwordForm = (action, hidden = '', label = 'Sign in') =>
 // ---------- admin ----------
 async function adminPage(env, notice = '') {
   const { results } = await env.DB.prepare(`SELECT p.id, p.name, (SELECT COUNT(*) FROM accounts a WHERE a.person_id = p.id AND a.connected = 1) n FROM people p ORDER BY name`).all();
-  const { results: shared } = await env.DB.prepare(`SELECT a.id, a.platform, a.name, a.person_id FROM accounts a WHERE a.connected = 1 AND a.platform IN ('facebook','instagram') ORDER BY a.name, a.platform`).all();
+  const { results: shared } = await env.DB.prepare(`SELECT a.id, a.platform, a.name, a.person_id FROM accounts a WHERE a.connected = 1 AND a.platform IN ('facebook','instagram') AND a.external_id NOT LIKE 'buffer:%' ORDER BY a.name, a.platform`).all();
   return page(env, 'Admin', `${notice}${env.DRY_RUN !== 'false' ? '<p class="warn">Test mode is on. Nothing is sent to any platform.</p>' : ''}
 <h2>People</h2>${results.map((p) => `<div class="card"><b>${esc(p.name)}</b> <small>${p.n} connected</small>
 <form method="post" action="/admin/new-link"><input type="hidden" name="id" value="${esc(p.id)}"><button>New private link</button></form></div>`).join('') || '<p>No one yet.</p>'}
@@ -80,8 +81,9 @@ ${canSend ? `<button class="primary" name="do" value="send">${later ? 'Approve f
   };
   return page(env, p.name, `${notice}<p>Signed in as <b>${esc(p.name)}</b>.</p>${env.DRY_RUN !== 'false' ? '<p class="warn">Test mode is on. Approved posts are marked "dry_run" and not sent.</p>' : ''}
 <h2>Connect your accounts</h2><p>${signIns.map((k) => platforms[k].configured(env) ? `<a class="btn" href="/connect/${k}">${esc(platforms[k].label)}</a>` : `<small>${esc(platforms[k].label)}: not set up yet. </small>`).join(' ')}</p>
-${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split(' + ')[0])}: <b>${esc(a.name)}</b> ${a.expires_at ? `<small>sign-in until ${showTime(a.expires_at)}</small>` : ''}
-<form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form>${AUTO_POST_PLATFORMS.includes(a.platform) ? ` <form method="post" action="/me/auto"><input type="hidden" name="id" value="${esc(a.id)}"><input type="hidden" name="on" value="${a.auto_post ? 0 : 1}"><button>${a.auto_post ? 'Turn off automatic posting' : 'Post here without asking me'}</button></form><br><small>${a.auto_post ? 'Automatic posting is on. New posts go out at their time without your approval.' : 'Each post waits for your approval.'}</small>` : ''}</div>`).join('')}
+${accounts.map((a) => `<div class="card">${esc(platforms[a.platform].label.split(' + ')[0])}: <b>${esc(a.name)}</b> ${viaBuffer(a) ? '<small>posts through Buffer</small>' : ''}${a.expires_at ? `<small>sign-in until ${showTime(a.expires_at)}</small>` : ''}
+<form method="post" action="/me/disconnect"><input type="hidden" name="id" value="${esc(a.id)}"><button>Disconnect</button></form>${canAutoPost(a) ? ` <form method="post" action="/me/auto"><input type="hidden" name="id" value="${esc(a.id)}"><input type="hidden" name="on" value="${a.auto_post ? 0 : 1}"><button>${a.auto_post ? 'Turn off automatic posting' : 'Post here without asking me'}</button></form><br><small>${a.auto_post ? 'Automatic posting is on. New posts go out at their time without your approval.' : 'Each post waits for your approval.'}</small>` : ''}</div>`).join('')}
+<h2>Automatic public posting (Buffer)</h2><p><small>For TikTok, Facebook and Instagram. Make a free account on buffer.com, connect up to 3 channels there, create an API key in its settings and paste it here. The key is stored encrypted. Paste it again after adding a channel.</small></p><form method="post" action="/me/buffer"><input type="password" name="key" autocomplete="off" required placeholder="Buffer API key"> <button>Connect Buffer</button></form>
 <h2>Posts</h2><p><small>Usual posting time: ${esc(scheduleText(env))}. A post approved after its time moves to the next free slot.${linkedinManual(env) ? ' LinkedIn posts go out only when you press "Post now".' : ''}</small></p>${posts.map((post) => `<div class="card"><b>${esc(post.platform)}</b> · ${esc(post.account)} · ${esc(post.status)}<br><small>${showTime(post.scheduled_at)}</small><pre>${esc(post.text)}</pre>${preview(post)}
 ${post.error ? `<p class="warn">${esc(post.error)}</p>` : ''}<div>${actions(post)}</div></div>`).join('') || '<p>No posts yet.</p>'}
 ${engage.length ? `<h2>Comments to leave</h2><p><small>Change the words if you like. Where there is no Send button, open the post, paste the comment, then press "I posted it".</small></p>${engage.map(engageCard).join('')}` : ''}
@@ -110,10 +112,15 @@ async function personAction(env, request, p, action) {
       .bind(now(), id, p.id, Number(form.get('version')), at).run();
     if (!r.meta.changes) throw new UserError('This post changed since you opened the page. Read it again, then approve.');
     if (byHand) await publishOne(env, { id, status: 'approved' });
+  } else if (action === 'buffer') {
+    const found = await bufferChannels(String(form.get('key') || '').trim());
+    if (!found.length) throw new UserError('Buffer has no TikTok, Facebook, Instagram or Threads channel yet. Add one there, then paste the key again.');
+    await saveAccounts(env, p, found);
   } else if (action === 'auto') {
     const on = form.get('on') === '1' ? 1 : 0;
-    const r = await env.DB.prepare(`UPDATE accounts SET auto_post = ? WHERE id = ? AND person_id = ? AND connected = 1 AND platform IN (${AUTO_POST_PLATFORMS.map(() => '?').join(',')})`).bind(on, id, p.id, ...AUTO_POST_PLATFORMS).run();
-    if (!r.meta.changes) throw new UserError('Automatic posting is not available for that account');
+    const a = await env.DB.prepare('SELECT platform, external_id FROM accounts WHERE id = ? AND person_id = ? AND connected = 1').bind(id, p.id).first();
+    if (!a || !canAutoPost(a)) throw new UserError('Automatic posting is not available for that account');
+    await env.DB.prepare('UPDATE accounts SET auto_post = ? WHERE id = ?').bind(on, id).run();
     if (!on) await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1 WHERE account_id = ? AND person_id = ? AND status = 'approved'`).bind(id, p.id).run();
   } else if (action === 'unapprove') {
     await env.DB.prepare(`UPDATE posts SET status = 'draft', approved_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND person_id = ? AND status = 'approved'`).bind(now(), id, p.id).run();
@@ -144,6 +151,11 @@ async function connectFinish(env, request, key) {
     return page(env, 'Sign-in failed', '<p>This sign-in expired or was opened in another browser. Open your private link and try again.</p>', 400);
   if (url.searchParams.get('error')) return personPage(env, p, '<p class="warn">Sign-in was cancelled.</p>');
   const found = await platforms[key].connect(env, url.searchParams.get('code'), `${env.PUBLIC_URL}/callback/${key}`);
+  await saveAccounts(env, p, found);
+  return redirect('/me', [setCookie('oauth_nonce', '', 0)]);
+}
+
+async function saveAccounts(env, p, found) {
   for (const a of found) {
     // A Page this person connected earlier may since have been given to someone else: refresh it there,
     // unless that person disconnected it themselves.
@@ -157,7 +169,6 @@ async function connectFinish(env, request, key) {
         ON CONFLICT (person_id, platform, external_id) DO UPDATE SET name = excluded.name, token_enc = excluded.token_enc, refresh_enc = excluded.refresh_enc, expires_at = excluded.expires_at, connected = 1, updated_at = excluded.updated_at, connected_by = excluded.connected_by`)
       .bind(randomId(12), p.id, a.platform, String(a.externalId), a.name, await seal(env, a.token), await seal(env, a.refresh), a.expiresAt ?? null, now()).run();
   }
-  return redirect('/me', [setCookie('oauth_nonce', '', 0)]);
 }
 
 // ---------- Claude connector sign-in (OAuth consent) ----------
@@ -181,11 +192,40 @@ ${passwordForm('/authorize', `<input type="hidden" name="handle" value="${esc(co
   return new Response(null, { status: 302, headers: approved.headers });
 }
 
+/** Passes one approved file on to Buffer. The link is signed and works for a day. */
+async function mediaFile(env, request, token) {
+  const t = await verify(env, token);
+  const m = t?.role === 'media' && (await env.DB.prepare('SELECT url, content_type, size FROM media WHERE id = ?').bind(t.id).first());
+  if (!m || !['GET', 'HEAD'].includes(request.method)) return new Response('Not found', { status: 404 });
+  const headers = new Headers({ 'Content-Type': m.content_type, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
+  if (request.method === 'HEAD') { headers.set('Content-Length', String(m.size)); return new Response(null, { headers }); }
+  const range = request.headers.get('Range');
+  const res = await fetch(m.url, range ? { headers: { Range: range } } : {});
+  if (!res.ok || (res.headers.get('content-type') || '').startsWith('text/html')) return new Response('File not available', { status: 502 });
+  for (const h of ['Content-Length', 'Content-Range']) if (res.headers.get(h)) headers.set(h, res.headers.get(h));
+  return new Response(res.body, { status: res.status, headers });
+}
+
+/** TikTok tells us when someone removes the app from their account: forget their tokens at once. */
+async function tiktokWebhook(env, request) {
+  const body = await request.text();
+  const sig = Object.fromEntries((request.headers.get('TikTok-Signature') || '').split(',').map((x) => x.trim().split('=')));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.TIKTOK_CLIENT_SECRET || 'unset'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${sig.t}.${body}`)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (!env.TIKTOK_CLIENT_SECRET || !sig.s || !(await safeEqual(mac, sig.s)) || Math.abs(now() - Number(sig.t)) > 300) return new Response('Bad signature', { status: 401 });
+  const e = JSON.parse(body);
+  if (e.event === 'authorization.removed' && e.user_openid)
+    await env.DB.prepare(`UPDATE accounts SET connected = 0, auto_post = 0, token_enc = NULL, refresh_enc = NULL, updated_at = ? WHERE platform = 'tiktok' AND external_id = ?`).bind(now(), String(e.user_openid)).run();
+  return new Response('ok');
+}
+
 // ---------- router ----------
 async function route(env, request) {
   const url = new URL(request.url);
   const path = url.pathname;
   const post = request.method === 'POST';
+
+  if (path === '/webhooks/tiktok' && post) return tiktokWebhook(env, request);
 
   // Cross-site form posts are refused. The OAuth helper protects /authorize with its own handle too.
   if (post && request.headers.get('Origin') !== new URL(env.PUBLIC_URL).origin) return new Response('Bad origin', { status: 403 });
@@ -194,6 +234,9 @@ async function route(env, request) {
   if (path === '/authorize') return authorize(env, request);
   if (env.TIKTOK_VERIFY_CODE && path === `/tiktok${env.TIKTOK_VERIFY_CODE}.txt`)
     return new Response(`tiktok-developers-site-verification=${env.TIKTOK_VERIFY_CODE}`, { headers: { 'Content-Type': 'text/plain' } });
+
+  const shared = path.match(/^\/media\/([\w-]+\.[\w-]+)\/file\.\w+$/);
+  if (shared) return mediaFile(env, request, shared[1]);
 
   if (path.startsWith('/join/')) {
     const p = await env.DB.prepare('SELECT id, link_version FROM people WHERE link_hash = ?').bind(await sha256(path.slice(6))).first();
@@ -218,7 +261,7 @@ async function route(env, request) {
     }
     if (path === '/admin/assign' && post) {
       const form = await request.formData();
-      const a = await env.DB.prepare(`SELECT id, person_id, name FROM accounts WHERE id = ? AND connected = 1 AND platform IN ('facebook','instagram')`).bind(String(form.get('id'))).first();
+      const a = await env.DB.prepare(`SELECT id, person_id, name FROM accounts WHERE id = ? AND connected = 1 AND platform IN ('facebook','instagram') AND external_id NOT LIKE 'buffer:%'`).bind(String(form.get('id'))).first();
       const to = await env.DB.prepare('SELECT id, name FROM people WHERE id = ?').bind(String(form.get('person'))).first();
       if (!a || !to) throw new UserError('Account or person not found');
       if (a.person_id !== to.id) {

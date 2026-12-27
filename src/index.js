@@ -3,6 +3,7 @@ import { mcpHandler } from './mcp.js';
 import { webHandler } from './web.js';
 import { runScheduler } from './publish.js';
 import { runEngagement } from './engage.js';
+import { ensureKeys } from './util.js';
 
 let provider;
 function oauth(env) {
@@ -21,7 +22,7 @@ function oauth(env) {
 
 export default {
   fetch: (request, env, ctx) => oauth(env).fetch(request, env, ctx),
-  scheduled: (event, env, ctx) => ctx.waitUntil(Promise.allSettled([runScheduler(env), runEngagement(env)]).then((all) => {
+  scheduled: (event, env, ctx) => ctx.waitUntil(Promise.allSettled([ensureKeys(env), runScheduler(env), runEngagement(env)]).then((all) => {
     for (const r of all) if (r.status === 'rejected') console.error(JSON.stringify({ event: 'cron_failed', message: r.reason?.message }));
   })),
 };

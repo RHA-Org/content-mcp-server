@@ -1,5 +1,5 @@
 // Comments, replies, statistics and profile reading. Nothing here is sent without the person's own click.
-import { platforms } from './platforms/index.js';
+import { platforms, viaBuffer } from './platforms/index.js';
 import { freshToken } from './publish.js';
 import { getPerson, parseTime, showTime, UserError } from './core.js';
 import { linkedinUrn } from './platforms/linkedin.js';
@@ -34,6 +34,7 @@ export function postedAt(link) {
 async function account(env, accountId, personId = null) {
   const a = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?1 AND connected = 1 AND (?2 IS NULL OR person_id = ?2)').bind(accountId || '', personId).first();
   if (!a) throw new UserError('That account is not connected for this person');
+  if (viaBuffer(a)) throw new UserError('This account only posts, through Buffer. For statistics, comments and replies use the account that is connected directly.');
   return a;
 }
 
@@ -48,7 +49,7 @@ export async function getProfile(env, { person }) {
   const { results } = await env.DB.prepare('SELECT * FROM accounts WHERE person_id = ? AND connected = 1 ORDER BY platform').bind(p.id).all();
   const accounts = [];
   for (const a of results.slice(0, 20)) {
-    const read = platforms[a.platform].profile;
+    const read = !viaBuffer(a) && platforms[a.platform].profile;
     accounts.push({ account_id: a.id, platform: a.platform, name: a.name, ...(read ? await attempt(async () => read(env, { token: await freshToken(env, a), account: a })) : {}) });
   }
   return { person: p.name, about_this_person: notes ? { text: notes.notes, saved: showTime(notes.updated_at) } : null, accounts };
