@@ -13,6 +13,7 @@ The Service is operated by HAIDER Digital Marketing Solutions. Contact: the emai
 - **Account connection data:** the access tokens that a platform issues after the account owner approves the Service. Tokens are encrypted before they are stored in our Cloudflare database and are never shown in logs or in shared documents.
 - **Profile and page data:** the name, username, page name, bio and posts of the connected accounts, as the platform allows the Service to read them.
 - **Content:** drafts, post text, schedules, and links to the images and videos that the account owner provides or approves.
+- **Profile details:** where the platform allows it, public profile details of the account owner, such as the name, picture, bio, follower count and list of videos, read when they are needed.
 - **Comments and statistics:** comments on the account owner's own posts, and numbers such as reactions, comments and reach, read when they are needed.
 - **Profile notes:** information about the account owner's work, skills and goals that the owner gives us, so that drafts fit them.
 - **Suggested comments:** links to public posts and a suggested comment for the account owner to send or discard.
@@ -29,7 +30,7 @@ We do not collect payment information, and the Service does not sell data.
 
 ## 4. Approval
 
-Nothing is published to a connected account without the account owner's approval, unless the owner has set a standing rule for that account.
+Nothing is published to a connected account without the account owner's approval, unless the owner has turned on automatic posting for that account. Automatic posting is available for Threads only. The owner turns it on and off on their own page.
 
 ## 5. Platforms
 

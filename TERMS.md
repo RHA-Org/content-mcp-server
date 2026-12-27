@@ -16,13 +16,13 @@ By connecting an account to the Service, you agree to these terms and to the pri
 
 ## 3. Content you approve
 
-- Nothing is published to a connected account without your approval, unless you have set a standing rule for that account.
+- Nothing is published to a connected account without your approval, unless you have turned on automatic posting for that account (available for Threads only). You are responsible for posts sent this way.
 - You are responsible for the content you approve. It must comply with the rules of each platform and with applicable law.
 - You must not use the Service to post spam, misleading claims, unlawful material, or content that infringes the rights of others.
 
 ## 4. Platform rules
 
-The Service uses the official APIs of LinkedIn, Meta (Facebook and Instagram) and TikTok. Your use of each platform remains subject to that platform's terms and policies. If a platform restricts or removes access, the Service may stop working for that platform without notice.
+The Service uses the official APIs of LinkedIn, Meta (Facebook, Instagram and Threads) and TikTok. Your use of each platform remains subject to that platform's terms and policies. If a platform restricts or removes access, the Service may stop working for that platform without notice.
 
 ## 5. Availability
 
