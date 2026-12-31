@@ -4,7 +4,7 @@ One Cloudflare Worker: Claude drafts posts through it, each person approves thei
 
 ## Set up (once)
 1. `npm install`
-2. `npx wrangler d1 create haider-dms`, `npx wrangler kv namespace create OAUTH_KV`
+2. `npx wrangler d1 create content-automation-solutions`, `npx wrangler kv namespace create OAUTH_KV`
 3. Paste the D1 and KV ids into `wrangler.jsonc`.
 4. `npm run db:remote` then `npm run deploy`.
 5. Add the secrets in Cloudflare: Workers & Pages > this worker > Settings > Variables and Secrets > type **Secret**. Never put them in a file or a chat.

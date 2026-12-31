@@ -1,16 +1,16 @@
 {
-  "name": "haider-digital-marketing-solutions",
+  "name": "content-automation-solutions",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
   "triggers": { "crons": ["*/10 * * * *"] },
   // Created in the Cloudflare account (free plan, no card needed)
-  "d1_databases": [{ "binding": "DB", "database_name": "haider-dms", "database_id": "f59a0fa7-18a9-481b-bb9b-714d34058b2d" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "2a82d027fe164d27bdc67d924932e66c" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "content-automation-solutions", "database_id": "3d033e64-6fe2-4636-8d09-82751173588b" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "af1bf0dbdb7d477e9dac4f072fe50671" }],
   // Public settings only. Secrets are NEVER written in this file (see README).
   "vars": {
-    "PUBLIC_URL": "https://haider-digital-marketing-solutions.haydraly1.workers.dev",
+    "PUBLIC_URL": "https://content-automation-solutions.haydraly1.workers.dev",
     "BRAND": "HAIDER Digital Marketing Solutions",
     "DRY_RUN": "true",
     // "false": LinkedIn posts leave only when the person presses "Post now" (LinkedIn restricts automated posting)
